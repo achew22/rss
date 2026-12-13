@@ -6,7 +6,7 @@ compatibility_date = "2024-12-24"
 compatibility_flags = ["nodejs_compat"]
 
 # Frontend. Requests that match no file fall through to the Worker (/api/*).
-assets = { directory = "public" }
+assets = { directory = "public", binding = "ASSETS" }
 
 # Only the Access-protected hostname serves this Worker.
 workers_dev = false

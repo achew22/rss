@@ -88,6 +88,15 @@ const state = {
 const view = document.getElementById("view");
 
 function route() {
+  // Profiles have real addresses (/profile/<email>); every other view is a hash under "/".
+  const profile = /^\/profile\/([^/]+)$/.exec(location.pathname);
+  if (profile && !location.hash) {
+    try {
+      return { kind: "profile", email: decodeURIComponent(profile[1]).toLowerCase() };
+    } catch {
+      return { kind: "profile", email: "" };
+    }
+  }
   const [, kind, id] = location.hash.split("/");
   if (kind === "feed" && Number(id) > 0) return { kind: "feed", feedId: Number(id) };
   if (kind === "folder" && id) {
@@ -97,7 +106,7 @@ function route() {
       return { kind: "all" };
     }
   }
-  if (kind === "starred" || kind === "admin" || kind === "broken" || kind === "profile") return { kind };
+  if (kind === "starred" || kind === "admin" || kind === "broken") return { kind };
   return { kind: "all" };
 }
 
@@ -556,8 +565,29 @@ async function importOpmlFile(e) {
   await refresh();
 }
 
-function renderProfile() {
+/** Someone else's profile. Only an admin can see one; for anyone else it does not exist. */
+async function renderOtherProfile(email, isLatest) {
+  const row = (label, value) => el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
+  const header = el("header", { className: "view-header" }, el("h1", {}, "Profile"));
+  const missing = () => view.replaceChildren(header, el("p", { className: "empty" }, "There is no such profile."));
+  if (state.me.role !== "admin") return missing();
+  const data = await attempt(() => api("GET", "/api/admin/users"));
+  if (!data || !isLatest()) return;
+  const u = data.users.find((x) => x.email === email);
+  if (!u) return missing();
+  view.replaceChildren(
+    header,
+    el("table", { className: "profile" }, el("tbody", {},
+      row("Email", u.email),
+      row("Role", u.role === "admin" ? "Admin" : "Member"),
+      row("Status", u.disabled ? "Disabled" : u.pendingApproval ? "Waiting for approval" : u.firstLoginAt ? "Active" : "Invited"),
+      row("Feeds", `${u.subscriptions} of ${u.maxSubscriptions ?? "the default limit"}`))),
+    el("p", {}, el("a", { href: "/#/admin" }, "Manage on the People page")));
+}
+
+async function renderProfile(email, isLatest) {
   const me = state.me;
+  if (email !== me.email) return renderOtherProfile(email, isLatest);
   const q = me.quota;
   const row = (label, value) => el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
   const file = el("input", { id: "opml-file", type: "file", accept: ".opml,.xml,text/xml,text/x-opml,application/xml", on: { change: importOpmlFile } });
@@ -612,7 +642,7 @@ async function renderAdmin(isLatest) {
   if (!data || !isLatest()) return;
   const rows = data.users.map((u) =>
     el("tr", {},
-      el("td", {}, u.email),
+      el("td", {}, el("a", { href: `/profile/${encodeURIComponent(u.email)}` }, u.email)),
       el("td", {}, u.role),
       el("td", {}, u.disabled ? "Disabled" : u.pendingApproval ? "Waiting for approval" : u.firstLoginAt ? "Active" : "Invited"),
       el("td", {}, String(u.subscriptions)),
@@ -670,7 +700,7 @@ async function render() {
   if (current.kind === "admin" && state.me.role !== "admin") await renderArticles({ kind: "all" });
   else if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
   else if (current.kind === "broken") await renderBroken();
-  else if (current.kind === "profile") renderProfile();
+  else if (current.kind === "profile") await renderProfile(current.email, () => seq === renderSeq);
   else await renderArticles(current);
 }
 
@@ -781,7 +811,13 @@ document.addEventListener("keydown", (e) => {
   action();
 });
 
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => {
+  // The old profile address, and hash views opened from a profile page, belong under "/".
+  if (location.hash === "#/profile") location.replace("/profile/me");
+  else if (location.pathname !== "/") location.replace(`/${location.hash}`);
+  else render();
+});
+if (location.hash === "#/profile") location.replace("/profile/me");
 
 loadSidebar().then(render, (err) => {
   if (err instanceof SignInRequired) return renderSignIn(err.url);

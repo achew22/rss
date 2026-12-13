@@ -221,6 +221,16 @@ try {
   await page.locator("#account").click();
   await page.getByRole("heading", { name: "Profile" }).waitFor();
   check("the profile page shows the account", (await page.getByRole("row", { name: /Email/ }).textContent()).includes("owner@example.com"));
+  check("/profile/me redirects to the address with the user's email", new URL(page.url()).pathname === "/profile/owner%40example.com", page.url());
+  check("the profile page keeps the Content-Security-Policy", /require-trusted-types-for/.test((await (await page.request.get(page.url())).headers())["content-security-policy"] ?? ""));
+  await page.goto(`${APP}/profile/friend%40example.com`);
+  await page.getByRole("row", { name: /Status/ }).waitFor();
+  check("an admin can open another person's profile", (await page.getByRole("row", { name: /Email/ }).textContent()).includes("friend@example.com"));
+  await page.goto(`${APP}/profile/nobody%40example.com`);
+  await page.getByText("There is no such profile.").waitFor();
+  check("an unknown profile address says so", true);
+  await page.goto(`${APP}/profile/me`);
+  await page.getByRole("heading", { name: "Profile" }).waitFor();
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Export OPML" }).click()]);
   const exported = (await (await download.createReadStream()).toArray()).join("");
   check("OPML export downloads the subscriptions", download.suggestedFilename() === "subscriptions.opml"
