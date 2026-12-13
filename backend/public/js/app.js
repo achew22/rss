@@ -702,6 +702,13 @@ document.addEventListener("keydown", (e) => {
     s: () => c?.starButton.click(),
     m: () => c?.readButton.click(),
     v: () => c?.original?.click(),
+    // A page cannot ask for a background tab directly. A click that carries
+    // the modifier key the browser uses for "open in background tab" (Cmd on
+    // macOS, Ctrl elsewhere) is the closest there is; the browser decides.
+    b: () => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      c?.original?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window, ctrlKey: !mac, metaKey: mac }));
+    },
     r: () => refresh(),
     a: () => document.getElementById("feed-url").focus(),
     A: () => activeView?.markAllRead(),

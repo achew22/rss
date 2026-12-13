@@ -300,6 +300,11 @@ try {
   const [popup] = await Promise.all([page.waitForEvent("popup"), page.keyboard.press("v")]);
   await popup.waitForURL(/\/posts\//, { timeout: 5000 }).catch(() => {});
   check("v opens the original in a new tab", popup.url().includes("/posts/"), popup.url());
+  // Whether the tab stays in the background is up to the browser and cannot be observed here.
+  const [popup2] = await Promise.all([page.context().waitForEvent("page"), page.keyboard.press("b")]);
+  await popup2.waitForURL(/\/posts\//, { timeout: 5000 }).catch(() => {});
+  check("b opens the original in another tab", popup2.url().includes("/posts/"), popup2.url());
+  await popup2.close();
   await popup.close();
   await page.keyboard.press("g");
   await page.keyboard.press("s");
