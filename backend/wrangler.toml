@@ -30,7 +30,7 @@ ACCESS_AUD = "1fa2f2fbadbd43e86ce196a5a963e3265fe927ad01aae912f4001eceab34cb52"
 DEFAULT_MAX_SUBSCRIPTIONS = "200"
 # "Sign in with Google". Setting this and the GOOGLE_CLIENT_SECRET secret
 # switches login from Cloudflare Access to Google. The client ID is public.
-# GOOGLE_CLIENT_ID = "....apps.googleusercontent.com"
+GOOGLE_CLIENT_ID = "456403818919-4kr400u821rimo9e7239j988g5v3mbbu.apps.googleusercontent.com"
 
 # Create with: npx wrangler d1 create rss --config backend/wrangler.toml
 # then:        npx wrangler d1 migrations apply rss --remote --config backend/wrangler.toml
