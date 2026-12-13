@@ -101,6 +101,9 @@ table.profile th { color: var(--muted); font-weight: 500; padding-right: 2rem; }
 .account a { color: inherit; }
 .account a[aria-current="page"] { color: var(--text); font-weight: 600; }
 .item { scroll-margin-top: 0.5rem; }
+body.legal { display: block; }
+body.legal main { margin: 0 auto; max-width: 42rem; line-height: 1.6; }
+body.legal h2 { font-size: 1.1rem; margin-top: 2rem; }
 body.signed-out { display: block; }
 body.signed-out .sidebar { display: none; }
 body.signed-out main { margin: 0 auto; }

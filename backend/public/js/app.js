@@ -522,7 +522,8 @@ function renderSignIn(url) {
       el("h1", {}, "RSS Reader"),
       problem ? el("p", { className: "notice", role: "alert" }, problem) : null,
       el("p", {}, "Sign in to read your feeds. A new account can add feeds once an admin has approved it."),
-      el("p", {}, el("a", { className: "button", href: url }, "Sign in with Google"))));
+      el("p", {}, el("a", { className: "button", href: url }, "Sign in with Google")),
+      el("p", { className: "hint" }, el("a", { href: "/privacy" }, "Privacy policy"), " · ", el("a", { href: "/tos" }, "Terms of service"))));
 }
 
 async function signOut() {

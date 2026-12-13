@@ -380,6 +380,12 @@ try {
     (await signInLink.getAttribute("href")) === "/auth/login" && (await page3.getByRole("alert").textContent()) === "This account is disabled."
       && !(await page3.locator(".sidebar").isVisible()) && errors3.length === 0, errors3.join(" | "));
   if (SHOTS) await page3.screenshot({ path: `${SHOTS}/6-sign-in.png` });
+  // The policy pages are public documents linked from the sign-in page and from Google's consent screen.
+  for (const [path, heading] of [["/privacy", "Privacy policy"], ["/tos", "Terms of service"]]) {
+    const res = await page3.goto(APP + path);
+    check(`${path} is served`, res.status() === 200 && (await page3.getByRole("heading", { level: 1 }).textContent()) === heading && errors3.length === 0);
+  }
+  if (SHOTS) await page3.screenshot({ path: `${SHOTS}/7-tos.png` });
   await anon.close();
 
   // The sanitizer must hold on its own: repeat the hostile article with the
