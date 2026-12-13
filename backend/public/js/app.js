@@ -229,6 +229,16 @@ function renderSidebar() {
 
 // ---- article list ----------------------------------------------------------
 
+// Expanded view: how many articles' bodies are fetched together, starting
+// at the one that comes near the window. Must not exceed the server's limit.
+const READ_AHEAD = 10;
+
+/** Resolves when the browser has spare time, or after 150 ms at the latest. */
+const idlePeriod = () => new Promise((resolve) => {
+  if (window.requestIdleCallback) requestIdleCallback(() => resolve(), { timeout: 150 });
+  else setTimeout(resolve, 0);
+});
+
 // Per-item controls, and the actions of the view on screen, for keyboard use.
 const controls = new WeakMap();
 let activeView = null;
@@ -257,20 +267,21 @@ function articleItem(article, watch) {
   // past it does not mark it read again.
   let keepUnread = false;
 
+  const showBody = (contentHtml) => {
+    loaded = true;
+    // The only place feed HTML enters the page: always through the sanitizer.
+    body.replaceChildren(sanitizeArticleHtml(contentHtml, article.url));
+    if (!body.hasChildNodes()) body.textContent = "This article has no content in the feed.";
+    if (alignedItem === item) item.scrollIntoView({ block: "start" });
+  };
   const loadBody = async () => {
     if (loaded) return;
     loaded = true;
     body.textContent = "Loading…";
     const full = await attempt(() => api("GET", `/api/articles/${article.id}`));
-    if (!full) {
-      loaded = false;
-      body.textContent = "";
-      return;
-    }
-    // The only place feed HTML enters the page: always through the sanitizer.
-    body.replaceChildren(sanitizeArticleHtml(full.contentHtml, article.url));
-    if (!body.hasChildNodes()) body.textContent = "This article has no content in the feed.";
-    if (alignedItem === item) item.scrollIntoView({ block: "start" });
+    if (full) return showBody(full.contentHtml);
+    loaded = false;
+    body.textContent = "";
   };
 
   const setRead = async (read) => {
@@ -329,6 +340,13 @@ function articleItem(article, watch) {
     details, original, starButton, readButton,
     markRead: () => setRead(true),
     cameNear: () => { near = true; if (details.open) loadBody(); },
+    // Reading ahead: the body arrives in a batch and is rendered before the
+    // article is scrolled to.
+    id: article.id,
+    needsBody: () => !loaded,
+    claimBody: () => { loaded = true; near = true; },
+    releaseBody: () => { loaded = false; },
+    showBody,
     scrolledPast: () => { if (!keepUnread) setRead(true); },
   });
   watch?.(item);
@@ -414,6 +432,30 @@ async function renderArticles(current) {
   };
   more.addEventListener("click", loadPage);
 
+  /** Fetches, in one request, the bodies of `from` and the articles after it that are not loaded yet. */
+  const readAhead = async (from) => {
+    const items = [...list.children];
+    const start = items.indexOf(from);
+    if (start < 0) return;
+    const wanted = items.slice(start, start + READ_AHEAD).map((i) => controls.get(i)).filter((c) => c?.needsBody());
+    if (!wanted.length) return;
+    wanted.forEach((c) => c.claimBody());
+    const data = await attempt(() => api("GET", `/api/articles/bodies?ids=${wanted.map((c) => c.id).join(",")}`));
+    const bodies = new Map((data?.articles ?? []).map((a) => [a.id, a.contentHtml]));
+    for (const c of wanted) {
+      if (!bodies.has(c.id)) {
+        c.releaseBody(); // left out of the response or the request failed: asked for again later
+        continue;
+      }
+      // Sanitizing and laying out a long article takes a few milliseconds.
+      // One article per idle period keeps that work out of the scroll frames.
+      await idlePeriod();
+      c.showBody(bodies.get(c.id));
+    }
+    // Keep going while the article that started this is still near the window.
+    if (data?.articles.length && wanted.some((c) => c.needsBody())) readAhead(from);
+  };
+
   // Expanded view: three observers, all released when the view is replaced.
   let watch = null;
   const observers = [];
@@ -423,12 +465,20 @@ async function renderArticles(current) {
       observers.push(o);
       return o;
     };
-    const nearby = observer((e) => { if (e.isIntersecting) controls.get(e.target)?.cameNear(); }, { rootMargin: "1200px 0px" });
-    // Read once the whole article is above the top edge of the window.
-    const passed = observer((e) => { if (!e.isIntersecting && e.boundingClientRect.bottom <= 0) controls.get(e.target)?.scrolledPast(); });
+    // An article that comes near the window triggers the fetch of the ones
+    // after it, so their content is in place before they are reached.
+    const nearby = observer((e) => { if (e.isIntersecting) readAhead(e.target); }, { rootMargin: "1500px 0px" });
+    // Read once the whole article has gone above the top edge of the window,
+    // but only if it was on screen first. An article that was never shown
+    // (the window was already scrolled below it when it was added) is not read.
+    const shown = new WeakSet();
+    const passed = observer((e) => {
+      if (e.isIntersecting) shown.add(e.target);
+      else if (e.boundingClientRect.bottom <= 0 && shown.has(e.target)) controls.get(e.target)?.scrolledPast();
+    });
     watch = (item) => { nearby.observe(item); passed.observe(item); };
     // Reaching the end of the list loads the next page.
-    observer((e) => { if (e.isIntersecting && !more.hidden && !more.disabled) loadPage(); }, { rootMargin: "600px 0px" }).observe(more);
+    observer((e) => { if (e.isIntersecting && !more.hidden && !more.disabled) loadPage(); }, { rootMargin: "4000px 0px" }).observe(more);
   }
 
   const markAllRead = async () => {
@@ -500,6 +550,8 @@ async function renderArticles(current) {
   // The space after the last article lets it be scrolled past, and so marked read.
   const spacer = state.expanded ? el("div", { className: "end-spacer" }, "End of the list.") : null;
   view.replaceChildren(...[header, notice, list, more, spacer].filter(Boolean));
+  // A new list starts at its top, whatever the scroll position of the view before it.
+  window.scrollTo(0, 0);
   await loadPage();
 }
 

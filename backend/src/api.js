@@ -1,4 +1,4 @@
-import { getArticle, listArticles, markFeedRead, setArticleState } from "./articles.js";
+import { getArticle, getArticleBodies, listArticles, markFeedRead, setArticleState } from "./articles.js";
 import { inviteUser, listUsers, updateUser } from "./admin.js";
 import { authenticateEmail, authMode, PENDING, resolveUser } from "./auth.js";
 import { exportOpml, importOpml, MAX_OPML_BYTES } from "./opml.js";
@@ -111,6 +111,10 @@ async function route(request, env, deps) {
         starred: q.get("starred") === "1",
         cursor: q.get("cursor"),
       }));
+    }
+    if (seg.length === 3 && seg[2] === "bodies" && method === "GET") {
+      const ids = (new URL(request.url).searchParams.get("ids") ?? "").split(",").filter(Boolean).map(id);
+      return json({ articles: await getArticleBodies(env, user, ids) });
     }
     if (seg.length === 3 && method === "GET") return json(await getArticle(env, user, id(seg[2])));
     if (seg.length === 3 && method === "PATCH") return json(await setArticleState(env, user, id(seg[2]), await readJson(request)));

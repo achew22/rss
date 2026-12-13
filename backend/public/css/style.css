@@ -121,6 +121,9 @@ a.button {
 .state-bad { color: var(--danger); }
 .state-unknown { color: var(--muted); }
 @media (prefers-color-scheme: dark) { .state-ok { color: #6fc48a; } }
+/* The browser must not hold the window on these while the list above them
+   grows: that would carry the window past articles nobody has seen. */
+.more, .end-spacer { overflow-anchor: none; }
 .end-spacer { height: 100vh; padding-top: 2rem; color: var(--muted); border-top: 1px solid var(--line); }
 .account { font-size: 0.8rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 

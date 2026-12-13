@@ -82,6 +82,35 @@ export async function getArticle(env, user, articleId) {
   return shape(row);
 }
 
+export const MAX_BODIES_PER_REQUEST = 10;
+// A response stops growing once it holds this much HTML; the ids left out
+// are simply asked for again.
+const MAX_BODIES_CHARS = 1_000_000;
+
+/**
+ * Bodies of several articles in one request, for reading ahead. Returns the
+ * ones this user may see, in no particular order. contentHtml is untrusted.
+ */
+export async function getArticleBodies(env, user, articleIds) {
+  const ids = [...new Set(articleIds)].slice(0, MAX_BODIES_PER_REQUEST);
+  if (!ids.length) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT a.id, a.content_html AS contentHtml FROM articles a
+       LEFT JOIN subscriptions s ON s.user_id = ?1 AND s.feed_id = a.feed_id
+       LEFT JOIN article_state st ON st.user_id = ?1 AND st.article_id = a.id
+      WHERE a.id IN (${ids.map((_, i) => `?${i + 2}`).join(", ")})
+        AND (s.user_id IS NOT NULL OR st.starred_at IS NOT NULL)`,
+  ).bind(user.id, ...ids).all();
+  const out = [];
+  let chars = 0;
+  for (const row of results) {
+    chars += row.contentHtml?.length ?? 0;
+    if (out.length && chars > MAX_BODIES_CHARS) break;
+    out.push(row);
+  }
+  return out;
+}
+
 export async function setArticleState(env, user, articleId, body, now = nowSeconds()) {
   for (const key of ["read", "starred"]) {
     if (body[key] !== undefined && typeof body[key] !== "boolean") {

@@ -128,6 +128,11 @@ try {
   await page.locator(".item .content strong").first().waitFor();
   await page.waitForTimeout(500);
   check("expanded hostile article runs no script", (await page.evaluate(() => window.__pwned)) === undefined);
+  check("article bodies are fetched together, ahead of reading",
+    requests.some((u) => /\/api\/articles\/bodies\?ids=\d+,\d+/.test(u)) && !requests.some((u) => /\/api\/articles\/\d+$/.test(u)),
+    requests.filter((u) => u.includes("/api/articles/")).join(" "));
+  await waitFor(async () => (await page.locator(".item .content").evaluateAll((all) => all.every((c) => c.hasChildNodes()))), "every article to be rendered");
+  check("all articles are rendered before they are scrolled to", true);
   check("showing an article does not mark it read", (await page.locator(".item.unread").count()) === 3);
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await waitFor(async () => (await page.locator(".item.unread").count()) === 0
@@ -141,6 +146,25 @@ try {
   await page.waitForTimeout(800);
   check("an article marked unread by hand stays unread", (await page.locator(".item.unread").count()) === 1);
   await shot("1b-expanded");
+
+  // Opening a view while the window is scrolled far down must not mark its
+  // articles read. The window is at the bottom here; the articles are made
+  // unread again on the server, then another view is opened.
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.evaluate(async () => {
+    const { articles } = await (await fetch("/api/articles")).json();
+    for (const a of articles) {
+      await fetch(`/api/articles/${a.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ read: false }) });
+    }
+  });
+  check("the window is scrolled down before the view changes", (await page.evaluate(() => scrollY)) > 200);
+  await page.getByRole("link", { name: /Plain News/ }).click();
+  await page.getByRole("heading", { name: "Plain News" }).waitFor();
+  await waitFor(async () => (await page.locator(".item").count()) === 2, "the feed's articles");
+  await page.waitForTimeout(1000);
+  check("a view opened from a scrolled-down page starts at the top", (await page.evaluate(() => scrollY)) === 0);
+  check("opening a view does not mark its articles read", (await page.locator(".item.unread").count()) === 2);
+  await page.goto(`${APP}/#/all`);
 
   // The checks below use the list view, starting from three unread articles.
   await page.evaluate(async () => {

@@ -192,4 +192,25 @@ describe("starring", () => {
     expect((await ca.patch(`/api/articles/${ids[0]}`, { starred: false })).status).toBe(200);
     expect((await ca.get(`/api/articles/${ids[0]}`)).status).toBe(404);
   });
+
+  it("returns several bodies at once, only for articles the user may see, at most 10 per request", async () => {
+    const user = await makeUser("a@example.com");
+    await makeUser("b@example.com");
+    const mine = await makeFeed("https://mine.example.com/feed");
+    const theirs = await makeFeed("https://theirs.example.com/feed");
+    await subscribeRow(user.id, mine.id);
+    const ids = await addArticles(mine.id, 12, { content: "<p>mine</p>" });
+    const [hidden] = await addArticles(theirs.id, 1, { content: "<p>secret</p>" });
+    const a = client("a@example.com");
+
+    const some = await a.get(`/api/articles/bodies?ids=${ids[0]},${ids[1]},${hidden},999999`);
+    expect(some.status).toBe(200);
+    expect(some.body.articles.map((x) => x.id).sort((x, y) => x - y)).toEqual([ids[0], ids[1]]);
+    expect(some.body.articles[0].contentHtml).toBe("<p>mine</p>");
+
+    expect((await a.get(`/api/articles/bodies?ids=${ids.join(",")}`)).body.articles).toHaveLength(10);
+    expect((await a.get("/api/articles/bodies")).body.articles).toEqual([]);
+    expect((await a.get("/api/articles/bodies?ids=abc")).status).toBe(404);
+    expect((await client("b@example.com").get(`/api/articles/bodies?ids=${ids[0]}`)).body.articles).toEqual([]);
+  });
 });
