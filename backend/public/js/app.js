@@ -98,6 +98,16 @@ function renderSidebar() {
 
 // ---- article list ----------------------------------------------------------
 
+// Per-item controls, and the actions of the view on screen, for keyboard use.
+const controls = new WeakMap();
+let activeView = null;
+
+function setCurrent(item, scroll = true) {
+  view.querySelector(".item.current")?.classList.remove("current");
+  item.classList.add("current");
+  if (scroll) item.scrollIntoView({ block: "nearest" });
+}
+
 function articleItem(article) {
   const item = el("article", { className: `item${article.read ? "" : " unread"}` });
   const body = el("div", { className: "content" });
@@ -155,9 +165,10 @@ function articleItem(article) {
       el("span", { className: "meta" }, [article.feedTitle, article.author, formatDate(article.publishedAt)].filter(Boolean).join(" · "))),
     body);
 
-  item.append(details, el("p", { className: "actions" },
-    article.url ? el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer" }, "Open original") : null,
-    starButton, readButton));
+  const original = article.url ? el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer" }, "Open original") : null;
+  item.append(details, el("p", { className: "actions" }, original, starButton, readButton));
+  details.addEventListener("toggle", () => { if (details.open) setCurrent(item, false); });
+  controls.set(item, { details, original, starButton, readButton });
   return item;
 }
 
@@ -194,6 +205,18 @@ async function renderArticles(current) {
   };
   more.addEventListener("click", loadPage);
 
+  const markAllRead = async () => {
+    if (current.kind === "starred") return;
+    // Mark read only up to the newest article on screen, per feed.
+    const newest = new Map();
+    for (const a of shown) newest.set(a.feedId, Math.max(newest.get(a.feedId) ?? 0, a.id));
+    const feeds = current.kind === "feed" ? [current.feedId] : state.subscriptions.filter((s) => s.unread).map((s) => s.feedId);
+    const done = await attempt(() => Promise.all(feeds.map((feedId) =>
+      api("POST", `/api/subscriptions/${feedId}/read`, current.kind === "feed" && newest.has(feedId) ? { throughId: newest.get(feedId) } : {}))));
+    if (done) await refresh();
+  };
+  activeView = { markAllRead, loadMore: async () => { if (cursor) await loadPage(); } };
+
   const tools = el("div", { className: "tools" });
   if (current.kind !== "starred") {
     tools.append(
@@ -201,20 +224,7 @@ async function renderArticles(current) {
         type: "checkbox", checked: state.unreadOnly,
         on: { change: (e) => { state.unreadOnly = e.target.checked; localStorage.setItem("unreadOnly", state.unreadOnly ? "1" : "0"); render(); } },
       }), " Unread only"),
-      el("button", {
-        type: "button",
-        on: {
-          click: async () => {
-            // Mark read only up to the newest article on screen, per feed.
-            const newest = new Map();
-            for (const a of shown) newest.set(a.feedId, Math.max(newest.get(a.feedId) ?? 0, a.id));
-            const feeds = current.kind === "feed" ? [current.feedId] : state.subscriptions.filter((s) => s.unread).map((s) => s.feedId);
-            const done = await attempt(() => Promise.all(feeds.map((feedId) =>
-              api("POST", `/api/subscriptions/${feedId}/read`, current.kind === "feed" && newest.has(feedId) ? { throughId: newest.get(feedId) } : {}))));
-            if (done) await refresh();
-          },
-        },
-      }, "Mark all read"));
+      el("button", { type: "button", on: { click: () => markAllRead() } }, "Mark all read"));
   }
   if (current.kind === "feed") {
     tools.append(
@@ -257,13 +267,14 @@ function emptyMessage(current) {
 
 // ---- admin -----------------------------------------------------------------
 
-async function renderAdmin() {
+async function renderAdmin(isLatest) {
   if (state.me.role !== "admin") {
     view.replaceChildren(el("p", { className: "empty" }, "Only admins can manage people."));
     return;
   }
   const data = await attempt(() => api("GET", "/api/admin/users"));
-  if (!data) return;
+  // The user may have navigated away while the list was loading.
+  if (!data || !isLatest()) return;
   const rows = data.users.map((u) =>
     el("tr", {},
       el("td", {}, u.email),
@@ -272,7 +283,7 @@ async function renderAdmin() {
       el("td", {}, `${u.subscriptions} of ${u.maxSubscriptions ?? state.me.quota.subscriptions.limit}`),
       el("td", {}, u.id === state.me.id ? null : el("button", {
         type: "button",
-        on: { click: async () => { if (await attempt(() => api("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled }))) renderAdmin(); } },
+        on: { click: async () => { if (await attempt(() => api("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled }))) render(); } },
       }, u.disabled ? "Enable" : "Disable"))));
 
   const email = el("input", { id: "invite-email", type: "email", required: true, placeholder: "name@example.com", autocomplete: "off" });
@@ -284,7 +295,7 @@ async function renderAdmin() {
         const invited = await attempt(() => api("POST", "/api/admin/users", { email: email.value }));
         if (!invited) return;
         showStatus(`Invited ${invited.email}. They can log in now.`);
-        renderAdmin();
+        render();
       },
     },
   }, el("label", { htmlFor: "invite-email" }, "Invite by email"), email, el("button", { type: "submit" }, "Invite"));
@@ -299,10 +310,16 @@ async function renderAdmin() {
 
 // ---- wiring ----------------------------------------------------------------
 
+let renderSeq = 0;
+
 async function render() {
+  // Renders can overlap (navigation during a slow load); only the newest
+  // one may write to the page.
+  const seq = ++renderSeq;
   renderSidebar();
+  activeView = null;
   const current = route();
-  if (current.kind === "admin") await renderAdmin();
+  if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
   else await renderArticles(current);
 }
 
@@ -320,6 +337,108 @@ document.getElementById("add-feed").addEventListener("submit", async (e) => {
   await attempt(loadSidebar);
   if (location.hash === `#/feed/${sub.feedId}`) render();
   else location.hash = `#/feed/${sub.feedId}`;
+});
+
+// ---- keyboard shortcuts (after Google Reader) -------------------------------
+
+const shortcutsDialog = document.getElementById("shortcuts");
+document.getElementById("show-shortcuts").addEventListener("click", () => shortcutsDialog.showModal());
+
+/** Moves the selection by `step` items; with `open`, shows that item and closes the previous one. */
+async function moveSelection(step, open) {
+  let items = [...view.querySelectorAll(".item")];
+  const from = items.findIndex((i) => i.classList.contains("current"));
+  let to = from + step;
+  if (to >= items.length && activeView) {
+    await activeView.loadMore();
+    items = [...view.querySelectorAll(".item")];
+  }
+  to = Math.max(0, Math.min(to, items.length - 1));
+  const target = items[to];
+  if (!target) return;
+  if (open) {
+    if (from >= 0 && from !== to) controls.get(items[from]).details.open = false;
+    controls.get(target).details.open = true;
+  }
+  setCurrent(target);
+}
+
+function goToFeed(step) {
+  const subs = state.subscriptions;
+  if (!subs.length) return;
+  const current = route();
+  const at = current.kind === "feed" ? subs.findIndex((s) => s.feedId === current.feedId) : -1;
+  const next = at < 0 ? (step > 0 ? 0 : subs.length - 1) : (at + step + subs.length) % subs.length;
+  location.hash = `#/feed/${subs[next].feedId}`;
+}
+
+let goPending = false;
+let goTimer;
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || shortcutsDialog.open) return;
+  const target = e.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target.isContentEditable) return;
+
+  if (goPending) {
+    goPending = false;
+    clearTimeout(goTimer);
+    const destination = { a: "#/all", s: "#/starred" }[e.key];
+    if (destination) {
+      e.preventDefault();
+      location.hash = destination;
+    }
+    return;
+  }
+
+  const current = view.querySelector(".item.current");
+  const c = current && controls.get(current);
+  const actions = {
+    j: () => moveSelection(1, true),
+    k: () => moveSelection(-1, true),
+    n: () => moveSelection(1, false),
+    p: () => moveSelection(-1, false),
+    o: () => c && (c.details.open = !c.details.open),
+    s: () => c?.starButton.click(),
+    m: () => c?.readButton.click(),
+    v: () => c?.original?.click(),
+    r: () => refresh(),
+    a: () => document.getElementById("feed-url").focus(),
+    A: () => activeView?.markAllRead(),
+    N: () => goToFeed(1),
+    P: () => goToFeed(-1),
+    g: () => { goPending = true; goTimer = setTimeout(() => (goPending = false), 1500); },
+    "?": () => shortcutsDialog.showModal(),
+  };
+  // Enter toggles the selected item only when no button or link has focus,
+  // so it never replaces a control's own activation.
+  if (e.key === "Enter" && target === document.body) actions.Enter = actions.o;
+  const action = actions[e.key];
+  if (!action) return;
+  e.preventDefault();
+  action();
+});
+
+document.getElementById("opml-file").addEventListener("change", async (e) => {
+  const input = e.target;
+  const file = input.files[0];
+  if (!file) return;
+  const result = await attempt(async () => {
+    const res = await fetch("/api/opml", { method: "POST", headers: { "Content-Type": "text/x-opml" }, body: await file.text() });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(data?.message || `Import failed (${res.status})`);
+    return data;
+  });
+  input.value = "";
+  if (!result) return;
+  const parts = [`Imported ${result.imported} of ${result.found} feeds.`];
+  if (result.alreadySubscribed) parts.push(`${result.alreadySubscribed} already subscribed.`);
+  if (result.overLimit) parts.push(`${result.overLimit} skipped: your limit is ${result.limit} feeds.`);
+  if (result.invalidCount) parts.push(`${result.invalidCount} had an unusable address.`);
+  if (result.imported) parts.push("Articles appear within a few minutes.");
+  // Skipped feeds are a partial failure, so the message stays until dismissed by the next action.
+  showStatus(parts.join(" "), Boolean(result.overLimit || result.invalidCount));
+  await refresh();
 });
 
 window.addEventListener("hashchange", render);

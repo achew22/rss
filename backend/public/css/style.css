@@ -83,6 +83,9 @@ button.danger { color: var(--danger); }
 .add-feed { display: grid; gap: 0.4rem; margin-top: auto; }
 .add-feed input, .add-feed button { width: 100%; min-width: 0; }
 .add-feed label, .invite label { font-size: 0.85rem; color: var(--muted); }
+.opml { display: grid; gap: 0.4rem; font-size: 0.85rem; }
+.opml label { color: var(--muted); }
+.opml input { width: 100%; min-width: 0; font: inherit; font-size: 0.8rem; }
 .account { font-size: 0.8rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 
 /* Main */
@@ -104,6 +107,7 @@ main { padding: 1.25rem 1.5rem 4rem; max-width: 52rem; width: 100%; }
 .empty { color: var(--muted); padding: 2rem 0; }
 
 /* Articles */
+.item.current { box-shadow: -3px 0 0 var(--accent); padding-left: 0.75rem; margin-left: -0.75rem; }
 .item { border-top: 1px solid var(--line); padding: 0.75rem 0; }
 .item summary { cursor: pointer; display: grid; gap: 0.1rem; list-style: none; }
 .item summary::-webkit-details-marker { display: none; }
@@ -134,3 +138,12 @@ th { color: var(--muted); font-weight: 500; }
   .add-feed { margin-top: 0; }
   main { padding: 1rem; }
 }
+
+/* Shortcuts */
+button.quiet { border: 0; background: none; padding: 0; text-align: left; font-size: 0.85rem; color: var(--muted); text-decoration: underline; }
+dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); padding: 1.25rem 1.5rem; max-width: 32rem; }
+dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+dialog h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }
+dialog th { white-space: nowrap; color: var(--text); }
+dialog form { margin-top: 1rem; text-align: right; }
+kbd { font: inherit; font-size: 0.85em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 0.35rem; background: var(--panel); }

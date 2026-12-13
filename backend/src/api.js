@@ -1,6 +1,7 @@
 import { getArticle, listArticles, markFeedRead, setArticleState } from "./articles.js";
 import { inviteUser, listUsers, updateUser } from "./admin.js";
 import { authenticateEmail, resolveUser } from "./auth.js";
+import { exportOpml, importOpml, MAX_OPML_BYTES } from "./opml.js";
 import { quotaUsage } from "./quota.js";
 import { listSubscriptions, requestRefresh, subscribe, unsubscribe } from "./subscriptions.js";
 import { HttpError } from "./util.js";
@@ -20,6 +21,16 @@ async function readJson(request) {
     throw new HttpError(400, "invalid_request", "Body must be a JSON object");
   }
   return body;
+}
+
+/** Request body as text, refused when it exceeds maxBytes. */
+async function readText(request, maxBytes) {
+  if (Number(request.headers.get("Content-Length")) > maxBytes) {
+    throw new HttpError(413, "too_large", `File is larger than ${maxBytes} bytes`);
+  }
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.byteLength > maxBytes) throw new HttpError(413, "too_large", `File is larger than ${maxBytes} bytes`);
+  return new TextDecoder().decode(bytes);
 }
 
 /** Access authenticates with a cookie, so cross-site writes are refused. */
@@ -67,6 +78,20 @@ async function route(request, env, deps) {
       const result = await requestRefresh(env, user, id(seg[2]));
       return json(result, result.queued ? 202 : 200);
     }
+  }
+
+  if (seg[1] === "opml" && seg.length === 2) {
+    if (method === "GET") {
+      return new Response(await exportOpml(env, user), {
+        headers: {
+          "Content-Type": "text/x-opml; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="subscriptions.opml"',
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    if (method === "POST") return json(await importOpml(env, user, await readText(request, MAX_OPML_BYTES)));
   }
 
   if (seg[1] === "articles") {

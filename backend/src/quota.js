@@ -3,6 +3,9 @@ import { HttpError, nowSeconds } from "./util.js";
 export const LIMITS = {
   // New subscriptions per user per hour. Each can add a feed to the fetch load.
   subscribe: { limit: 30, windowS: 3600 },
+  // OPML imports per user per hour. An import adds many feeds at once and is
+  // bounded by the subscription limit, not by the subscribe rate.
+  import: { limit: 5, windowS: 3600 },
   // Manual refreshes per user per hour.
   refresh: { limit: 20, windowS: 3600 },
 };

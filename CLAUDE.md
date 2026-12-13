@@ -21,6 +21,7 @@ This is an RSS Reader application built on Cloudflare Workers. It includes:
 - `backend/src/consumer.js`, `fetcher.js`, `parser.js` - queue consumer, per-feed fetch, feed parsing
 - `backend/src/auth.js`, `quota.js`, `subscriptions.js`, `admin.js`, `api.js` - auth, quotas and API
 - `backend/src/articles.js` - timeline, article bodies, read and starred state
+- `backend/src/opml.js` - OPML import and export
 - `backend/public/` - frontend (vanilla JS), served as static assets by the same Worker
 - `backend/test/` - unit tests (`npm run test:backend`; also run by `npm test`)
 - `backend/e2e/smoke.mjs` - browser test of the whole stack, including a hostile feed

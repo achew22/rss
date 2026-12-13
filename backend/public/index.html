@@ -17,11 +17,38 @@
       <input id="feed-url" name="url" type="text" inputmode="url" placeholder="https://example.com/feed.xml" required autocomplete="off">
       <button type="submit">Subscribe</button>
     </form>
+    <div class="opml">
+      <label for="opml-file">Import OPML</label>
+      <input id="opml-file" type="file" accept=".opml,.xml,text/xml,text/x-opml,application/xml">
+      <a href="/api/opml" download="subscriptions.opml">Export OPML</a>
+    </div>
+    <button id="show-shortcuts" type="button" class="quiet">Keyboard shortcuts</button>
     <p id="account" class="account"></p>
   </aside>
   <main>
     <p id="status" class="status" role="status" aria-live="polite" hidden></p>
     <div id="view"></div>
   </main>
+  <dialog id="shortcuts" aria-labelledby="shortcuts-title">
+    <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+    <table>
+      <tbody>
+        <tr><th scope="row"><kbd>j</kbd> / <kbd>k</kbd></th><td>Open the next / previous article</td></tr>
+        <tr><th scope="row"><kbd>n</kbd> / <kbd>p</kbd></th><td>Select the next / previous article without opening it</td></tr>
+        <tr><th scope="row"><kbd>o</kbd> or <kbd>Enter</kbd></th><td>Open or close the selected article</td></tr>
+        <tr><th scope="row"><kbd>s</kbd></th><td>Star or unstar</td></tr>
+        <tr><th scope="row"><kbd>m</kbd></th><td>Mark read or unread</td></tr>
+        <tr><th scope="row"><kbd>v</kbd></th><td>Open the original in a new tab</td></tr>
+        <tr><th scope="row"><kbd>Shift</kbd>+<kbd>A</kbd></th><td>Mark all read</td></tr>
+        <tr><th scope="row"><kbd>Shift</kbd>+<kbd>N</kbd> / <kbd>P</kbd></th><td>Go to the next / previous feed</td></tr>
+        <tr><th scope="row"><kbd>g</kbd> then <kbd>a</kbd></th><td>Go to all articles</td></tr>
+        <tr><th scope="row"><kbd>g</kbd> then <kbd>s</kbd></th><td>Go to starred</td></tr>
+        <tr><th scope="row"><kbd>r</kbd></th><td>Reload the list</td></tr>
+        <tr><th scope="row"><kbd>a</kbd></th><td>Add a feed</td></tr>
+        <tr><th scope="row"><kbd>?</kbd></th><td>Show this list</td></tr>
+      </tbody>
+    </table>
+    <form method="dialog"><button type="submit">Close</button></form>
+  </dialog>
 </body>
 </html>

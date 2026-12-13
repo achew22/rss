@@ -51,6 +51,7 @@ const check = (name, ok, detail = "") => {
 
 const feedServer = http.createServer((req, res) => {
   if (req.url === "/pixel.png") return res.writeHead(200, { "Content-Type": "image/png" }).end(PIXEL);
+  if (req.url.startsWith("/posts/")) return res.writeHead(200, { "Content-Type": "text/html" }).end("<p>original article</p>");
   const body = feeds[req.url];
   res.writeHead(body ? 200 : 404, { "Content-Type": "application/rss+xml" }).end(body ?? "");
 }).listen(FEED_PORT);
@@ -166,6 +167,78 @@ try {
   await page.getByRole("cell", { name: "friend@example.com" }).waitFor();
   check("admin can invite a user", (await page.getByRole("row", { name: /friend@example.com/ }).textContent()).includes("Invited"));
   await shot("3-people");
+
+  // OPML: export downloads the current subscriptions; importing a file adds feeds.
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Export OPML" }).click()]);
+  const exported = (await (await download.createReadStream()).toArray()).join("");
+  check("OPML export downloads the subscriptions", download.suggestedFilename() === "subscriptions.opml"
+    && exported.includes(`xmlUrl="http://localhost:${FEED_PORT}/news.xml"`) && exported.includes('text="Hostile Feed"'), exported);
+  await page.getByLabel("Import OPML").setInputFiles({
+    name: "feeds.opml", mimeType: "text/x-opml",
+    buffer: Buffer.from(`<?xml version="1.0"?><opml version="2.0"><body>
+      <outline text="Existing" xmlUrl="http://localhost:${FEED_PORT}/news.xml"/>
+      <outline text="Folder"><outline text="Imported &lt;i&gt;Feed&lt;/i&gt;" xmlUrl="http://localhost:${FEED_PORT}/imported.xml"/></outline>
+      <outline text="Bad" xmlUrl="ftp://example.com/feed"/></body></opml>`),
+  });
+  await page.getByText("Imported 1 of 3 feeds. 1 already subscribed. 1 had an unusable address.").waitFor();
+  await page.getByRole("link", { name: "Imported Feed" }).waitFor();
+  check("OPML import adds new feeds and reports the rest", true);
+
+  // Keyboard shortcuts.
+  await page.goto(`${APP}/#/all`);
+  await waitFor(async () => (await page.locator(".item").count()) === 3, "the timeline");
+  const isCurrent = (i) => page.locator(".item").nth(i).evaluate((n) => n.classList.contains("current"));
+  const isOpen = (i) => page.locator(".item").nth(i).locator("details").evaluate((d) => d.open);
+  await page.keyboard.press("j");
+  check("j opens the first article", (await isCurrent(0)) && (await isOpen(0)));
+  await page.keyboard.press("j");
+  check("j again opens the next and closes the previous", (await isCurrent(1)) && (await isOpen(1)) && !(await isOpen(0)));
+  await page.keyboard.press("k");
+  check("k goes back", (await isCurrent(0)) && (await isOpen(0)) && !(await isOpen(1)));
+  await page.keyboard.press("n");
+  check("n selects the next without opening it", (await isCurrent(1)) && !(await isOpen(1)));
+  await page.keyboard.press("o");
+  check("o opens the selected article", await isOpen(1));
+  const second = page.locator(".item").nth(1);
+  await page.keyboard.press("s");
+  await second.getByRole("button", { name: "★ Starred" }).waitFor();
+  await page.keyboard.press("s");
+  await second.getByRole("button", { name: "☆ Star" }).waitFor();
+  check("s stars and unstars the selected article", true);
+  await page.keyboard.press("m");
+  await second.getByRole("button", { name: "Mark read" }).waitFor();
+  check("m toggles read", true);
+  const [popup] = await Promise.all([page.waitForEvent("popup"), page.keyboard.press("v")]);
+  await popup.waitForURL(/\/posts\//, { timeout: 5000 }).catch(() => {});
+  check("v opens the original in a new tab", popup.url().includes("/posts/"), popup.url());
+  await popup.close();
+  await page.keyboard.press("g");
+  await page.keyboard.press("s");
+  await page.getByRole("heading", { name: "Starred" }).waitFor();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await page.getByRole("heading", { name: "All articles" }).waitFor();
+  check("g then s / g then a switch views", true);
+  await page.keyboard.press("Shift+N");
+  await waitFor(async () => /#\/feed\/\d+/.test(page.url()), "Shift+N to open a feed");
+  check("Shift+N goes to a feed", true);
+  await page.keyboard.press("?");
+  await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+  await page.keyboard.press("j"); // ignored while the dialog is open
+  await page.getByRole("button", { name: "Close" }).click();
+  check("? shows the shortcut list", !(await page.locator("#shortcuts").evaluate((d) => d.open)));
+  await page.keyboard.press("a");
+  check("a focuses the add-feed field", await page.locator("#feed-url").evaluate((n) => n === document.activeElement));
+  const before = page.url();
+  await page.keyboard.type("jgs");
+  check("typing in a field does not trigger shortcuts", page.url() === before && (await page.locator("#feed-url").inputValue()) === "jgs");
+  await page.locator("#feed-url").fill("");
+  await page.locator("h1").click();
+  await page.goto(`${APP}/#/all`);
+  await waitFor(async () => (await page.locator(".item.unread").count()) > 0, "unread items");
+  await page.keyboard.press("Shift+A");
+  await waitFor(async () => (await page.locator(".item.unread").count()) === 0, "Shift+A to mark all read");
+  check("Shift+A marks all read", true);
 
   // Unsubscribe.
   await page.getByRole("link", { name: /Plain News/ }).click();
