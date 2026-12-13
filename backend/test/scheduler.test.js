@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { handleFeedBatch } from "../src/consumer.js";
+import { handleDeadLetters, handleFeedBatch } from "../src/consumer.js";
 import { enqueueDueFeeds, runMaintenance } from "../src/scheduler.js";
 import { fakeFetch, fakeQueue, getArticles, getFeed, makeFeed, makeUser, NOW, rss, subscribeRow, testEnv, xmlResponse } from "./helpers.js";
 
@@ -86,6 +86,18 @@ describe("handleFeedBatch", () => {
     await handleFeedBatch({ messages: [m] }, { ...env, DB: brokenDb }, { fetchImpl, now: NOW });
     expect(m.acked).toBe(false);
     expect(m.retried).toEqual({ delaySeconds: 60 });
+  });
+});
+
+describe("handleDeadLetters", () => {
+  it("records a failure with backoff on feeds whose fetch never completed", async () => {
+    const feed = await makeFeed("https://a.example.com/feed");
+    const messages = [message({ feedId: feed.id }), message({ feedId: 99999 }), message("junk")];
+    await handleDeadLetters({ messages }, env, { now: NOW, random: () => 0.5 });
+    expect(messages.map((m) => m.acked)).toEqual([true, true, true]);
+    const row = await getFeed(feed.id);
+    expect(row).toMatchObject({ consecutive_failures: 1, next_fetch_at: NOW + 7200, last_status: null });
+    expect(row.last_error).toMatch(/did not complete/);
   });
 });
 

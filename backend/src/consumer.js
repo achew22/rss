@@ -1,4 +1,4 @@
-import { fetchFeed } from "./fetcher.js";
+import { fetchFeed, recordIncompleteFetch } from "./fetcher.js";
 
 const RETRY_DELAY_S = 60;
 
@@ -37,4 +37,18 @@ export async function handleFeedBatch(batch, env, deps = {}) {
       }
     }),
   );
+}
+
+/** Dead-letter consumer: marks the feeds whose fetch messages were given up on. */
+export async function handleDeadLetters(batch, env, deps = {}) {
+  for (const message of batch.messages) {
+    try {
+      const feedId = message.body?.feedId;
+      if (Number.isInteger(feedId)) await recordIncompleteFetch(env, feedId, deps);
+      message.ack();
+    } catch (err) {
+      console.error("dead letter handling failed", err);
+      message.retry({ delaySeconds: RETRY_DELAY_S });
+    }
+  }
 }

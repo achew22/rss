@@ -157,6 +157,21 @@ async function recordFailure(env, feed, now, random, { status, error, retryAfter
   return { status: "failed", newItems: 0 };
 }
 
+/**
+ * Records a fetch that never reported back, e.g. because the invocation was
+ * killed by the CPU limit while parsing. Without this the feed would be
+ * retried at the same rate indefinitely with no visible error.
+ */
+export async function recordIncompleteFetch(env, feedId, deps = {}) {
+  const { now = nowSeconds(), random = Math.random } = deps;
+  const feed = await env.DB.prepare("SELECT * FROM feeds WHERE id = ?").bind(feedId).first();
+  if (!feed || feed.disabled_at) return;
+  await recordFailure(env, feed, now, random, {
+    status: null,
+    error: "Fetch did not complete (the feed may be too large to process)",
+  });
+}
+
 const runAll = (env, statements) => env.DB.batch(statements.filter(Boolean));
 
 async function toArticleRow(item, now) {

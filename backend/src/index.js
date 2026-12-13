@@ -1,5 +1,5 @@
 import { handleApi } from "./api.js";
-import { handleFeedBatch } from "./consumer.js";
+import { handleDeadLetters, handleFeedBatch } from "./consumer.js";
 import { enqueueDueFeeds, runMaintenance } from "./scheduler.js";
 
 const MAINTENANCE_CRON = "17 3 * * *";
@@ -19,6 +19,7 @@ export default {
   },
 
   async queue(batch, env) {
-    await handleFeedBatch(batch, env);
+    if (batch.queue.endsWith("-dlq")) await handleDeadLetters(batch, env);
+    else await handleFeedBatch(batch, env);
   },
 };

@@ -5,6 +5,11 @@ main = "src/index.js"
 compatibility_date = "2024-12-24"
 compatibility_flags = ["nodejs_compat"]
 
+# Deploying this takes rss.achew22.com over from the legacy Worker.
+routes = [
+  { pattern = "rss.achew22.com", custom_domain = true }
+]
+
 [vars]
 # Cloudflare Access: team domain (e.g. "example.cloudflareaccess.com") and the
 # Application Audience (AUD) tag of the Access application in front of this
@@ -24,19 +29,28 @@ database_name = "rss"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
-# Create with: npx wrangler queues create rss-feed-fetch
-#              npx wrangler queues create rss-feed-fetch-dlq
+# Create with (24h retention is the free-plan maximum):
+#   npx wrangler queues create rss-feed-fetch --message-retention-period-secs 86400
+#   npx wrangler queues create rss-feed-fetch-dlq --message-retention-period-secs 86400
 [[queues.producers]]
 binding = "FEED_QUEUE"
 queue = "rss-feed-fetch"
 
+# One feed per invocation, so each invocation's CPU time is one fetch and one
+# parse. An invocation killed by the CPU limit is retried once, then the
+# message goes to the dead-letter queue.
 [[queues.consumers]]
 queue = "rss-feed-fetch"
-max_batch_size = 10
-max_batch_timeout = 5
+max_batch_size = 1
 max_concurrency = 5
-max_retries = 3
+max_retries = 1
 dead_letter_queue = "rss-feed-fetch-dlq"
+
+# Dead letters are recorded as failures on the feed, which backs it off.
+[[queues.consumers]]
+queue = "rss-feed-fetch-dlq"
+max_batch_size = 25
+max_batch_timeout = 10
 
 [triggers]
 # Every 5 minutes: enqueue due feeds. Daily: retention and cleanup.
