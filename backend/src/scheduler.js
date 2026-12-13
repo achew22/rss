@@ -1,4 +1,5 @@
 import { MAX_BACKOFF_S } from "./fetcher.js";
+import { pruneStatus, recordQueueStats } from "./status.js";
 import { chunk, nowSeconds } from "./util.js";
 
 const MAX_FEEDS_PER_TICK = 500;
@@ -30,6 +31,7 @@ export async function claimAndEnqueue(env, feedIds, now = nowSeconds()) {
         await env.FEED_QUEUE.sendBatch(batch.map((feedId) => ({ body: { feedId } })));
       }
       enqueued += ids.length;
+      await recordQueueStats(env, { enqueued: ids.length }, now);
     } catch (err) {
       // Nothing will fetch these, so make them due again for the next tick.
       console.error("enqueue failed", err);
@@ -81,6 +83,7 @@ export async function runMaintenance(env, now = nowSeconds()) {
     env.DB.prepare(`DELETE FROM feeds WHERE ${orphanFeeds}`).bind(now - ORPHAN_FEED_S),
     env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?").bind(now - 2 * 86400),
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
+    ...pruneStatus(env, now),
   ]);
   return {
     articlesDeleted: results[0].results[0].n,

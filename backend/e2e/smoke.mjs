@@ -216,6 +216,14 @@ try {
   check("admin can change a person's feed limit", true);
   await shot("3-people");
 
+  // System page. The local test server runs no crons, so no run is recorded.
+  await page.getByRole("link", { name: "System" }).click();
+  await page.getByRole("heading", { name: "Queue workers" }).waitFor();
+  check("the system page shows crons, queue workers and feeds",
+    (await page.getByRole("heading", { level: 2 }).allTextContents()).map((t) => t.split(" ")[0]).join() === "Feed,Daily,Queue,Feeds"
+      && /Fetched, last 24 h\s*[1-9]/.test(await page.locator(".system").innerText()), await page.locator(".system").innerText());
+  await shot("8-system");
+
   // OPML: export downloads the current subscriptions; importing a file adds feeds.
   check("OPML controls are not in the sidebar", (await page.locator(".sidebar").getByText(/OPML/).count()) === 0);
   await page.locator("#account").click();

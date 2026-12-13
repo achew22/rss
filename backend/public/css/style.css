@@ -112,6 +112,15 @@ a.button {
   display: inline-block; padding: 0.55rem 1rem; border-radius: 6px; text-decoration: none; font-weight: 600;
   background: var(--accent); color: var(--accent-text);
 }
+.system section { margin-bottom: 2rem; }
+.system h2 { font-size: 1.1rem; display: flex; align-items: center; gap: 0.6rem; }
+.system details { margin-top: 0.5rem; font-size: 0.9rem; }
+.system summary { cursor: pointer; color: var(--muted); }
+.state { font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.5rem; border-radius: 999px; border: 1px solid currentColor; }
+.state-ok { color: #2f7d46; }
+.state-bad { color: var(--danger); }
+.state-unknown { color: var(--muted); }
+@media (prefers-color-scheme: dark) { .state-ok { color: #6fc48a; } }
 .end-spacer { height: 100vh; padding-top: 2rem; color: var(--muted); border-top: 1px solid var(--line); }
 .account { font-size: 0.8rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 

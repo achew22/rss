@@ -24,6 +24,7 @@ This is an RSS Reader application built on Cloudflare Workers. It includes:
   `GOOGLE_CLIENT_ID` and the `GOOGLE_CLIENT_SECRET` secret are set, otherwise Cloudflare Access is used
 - `backend/src/articles.js` - timeline, article bodies, read and starred state
 - `backend/src/opml.js` - OPML import and export
+- `backend/src/status.js` - records cron runs and queue activity; data for the admin System page
 - `backend/public/` - frontend (vanilla JS), served as static assets by the same Worker
 - `backend/test/` - unit tests (`npm run test:backend`; also run by `npm test`)
 - `backend/e2e/smoke.mjs` - browser test of the whole stack, including a hostile feed

@@ -106,7 +106,7 @@ function route() {
       return { kind: "all" };
     }
   }
-  if (kind === "starred" || kind === "admin" || kind === "broken") return { kind };
+  if (kind === "starred" || kind === "admin" || kind === "broken" || kind === "system") return { kind };
   return { kind: "all" };
 }
 
@@ -216,6 +216,7 @@ function renderSidebar() {
     items.push(el("li", {}, el("a", { href: "#/admin", "aria-current": current.kind === "admin" ? "page" : null },
       el("span", { className: "label" }, "People"),
       waiting ? el("span", { className: "count", "aria-label": `${waiting} waiting for approval` }, String(waiting)) : null)));
+    items.push(el("li", {}, link("#/system", "System", 0, current.kind === "system")));
   }
   document.getElementById("nav").replaceChildren(el("ul", {}, ...items.filter(Boolean)));
 
@@ -684,6 +685,98 @@ async function renderAdmin(isLatest) {
       el("tbody", {}, ...rows)));
 }
 
+// ---- system status (admins) ------------------------------------------------
+
+const STATE_TEXT = {
+  ok: "OK",
+  never: "No run recorded yet",
+  late: "Late",
+  failing: "Last run failed",
+  stalled: "Stalled",
+  errors: "Running, with errors",
+};
+
+const badge = (state) => el("span", { className: `state state-${state === "ok" ? "ok" : state === "never" ? "unknown" : "bad"}` }, STATE_TEXT[state] ?? state);
+
+/** "3 min ago", "in 2 h". */
+function relativeTime(seconds, now) {
+  if (seconds == null) return "never";
+  const diff = seconds - now;
+  const abs = Math.abs(diff);
+  const text = abs < 90 ? `${abs} s` : abs < 5400 ? `${Math.round(abs / 60)} min` : abs < 172800 ? `${Math.round(abs / 3600)} h` : `${Math.round(abs / 86400)} days`;
+  return diff > 0 ? `in ${text}` : `${text} ago`;
+}
+
+const describeRun = (job, run) => {
+  if (!run.ok) return `Failed: ${run.detail?.error ?? "unknown error"}`;
+  const d = run.detail ?? {};
+  if (job === "scheduler") return `${d.enqueued ?? 0} of ${d.due ?? 0} due feeds sent to the queue`;
+  return `${d.articlesDeleted ?? 0} old articles and ${d.feedsDeleted ?? 0} unused feeds deleted`;
+};
+
+async function renderSystem(isLatest) {
+  const data = await attempt(() => api("GET", "/api/admin/system"));
+  if (!data || !isLatest()) return;
+  const { now, queue, feeds } = data;
+  const th = (h) => el("th", { scope: "col" }, h);
+  const kv = (rows) => el("table", { className: "profile" }, el("tbody", {}, ...rows.map(([k, v]) => el("tr", {}, el("th", { scope: "row" }, k), el("td", {}, v)))));
+  const time = (s) => (s == null ? "never" : `${relativeTime(s, now)} (${formatDate(s)})`);
+
+  const jobs = data.jobs.map((j) => el("section", {},
+    el("h2", {}, j.label, " ", badge(j.state)),
+    kv([
+      ["Schedule", j.every],
+      ["Last run", j.last ? time(j.last.startedAt) : "none recorded"],
+      ["Result", j.last ? describeRun(j.job, j.last) : "—"],
+      ["Took", j.last ? `${j.last.durationMs} ms` : "—"],
+    ]),
+    j.runs.length > 1 ? el("details", {},
+      el("summary", {}, `Last ${j.runs.length} runs`),
+      el("table", {},
+        el("thead", {}, el("tr", {}, th("Started"), th("Result"), th("Took"))),
+        el("tbody", {}, ...j.runs.map((r) => el("tr", {},
+          el("td", {}, formatDate(r.startedAt)), el("td", {}, describeRun(j.job, r)), el("td", {}, `${r.durationMs} ms`)))))) : null));
+
+  const t = queue.last24h;
+  const queueSection = el("section", {},
+    el("h2", {}, "Queue workers ", badge(queue.state)),
+    kv([
+      ["Last feed fetched", time(feeds.lastFetchAt)],
+      ["Waiting in the queue", `about ${queue.waiting}`],
+      ["Sent to the queue, last 24 h", String(t.enqueued)],
+      ["Fetched, last 24 h", `${t.processed} (${t.updated} with changes, ${t.notModified} unchanged, ${t.failed} failed, ${t.gone} gone)`],
+      ["New articles, last 24 h", String(t.newArticles)],
+      ["Average fetch", queue.averageFetchMs == null ? "—" : `${queue.averageFetchMs} ms`],
+      ["Retried after a storage error", String(t.retried)],
+      ["Given up on (dead-lettered)", String(t.deadLettered)],
+    ]),
+    el("p", { className: "hint" }, "“Waiting” is an estimate: what was sent minus what the workers have reported, counted per hour. Cloudflare does not tell the app the real queue length."),
+    queue.hours.length ? el("details", {},
+      el("summary", {}, "By hour"),
+      el("table", {},
+        el("thead", {}, el("tr", {}, ...["Hour", "Sent", "Fetched", "Failed", "New articles", "Retried", "Given up"].map(th))),
+        el("tbody", {}, ...queue.hours.map((h) => el("tr", {},
+          ...[formatDate(h.hour), h.enqueued, h.processed, h.failed, h.newArticles, h.retried, h.deadLettered].map((v) => el("td", {}, String(v)))))))) : null);
+
+  const feedSection = el("section", {},
+    el("h2", {}, "Feeds"),
+    kv([
+      ["Subscribed feeds", String(feeds.total)],
+      ["Due now", `${feeds.due} (${feeds.overdue} overdue by more than 15 min)`],
+      ["Next scheduled fetch", time(feeds.nextFetchAt)],
+      ["Broken", String(feeds.broken)],
+      ["Failing", String(feeds.failing)],
+      ["Removed by their site", String(feeds.gone)],
+      ["Not fetched yet", String(feeds.pending)],
+    ]));
+
+  view.replaceChildren(
+    el("header", { className: "view-header" }, el("h1", {}, "System"),
+      el("div", { className: "tools" }, el("button", { type: "button", on: { click: () => render() } }, "Reload"))),
+    el("p", { className: "hint" }, `As of ${formatDate(now)}. Records are kept for 7 days.`),
+    el("div", { className: "system" }, ...jobs, queueSection, feedSection));
+}
+
 // ---- wiring ----------------------------------------------------------------
 
 let renderSeq = 0;
@@ -697,7 +790,8 @@ async function render() {
   activeView = null;
   const current = route();
   // For a member the People page does not exist: its address shows the timeline.
-  if (current.kind === "admin" && state.me.role !== "admin") await renderArticles({ kind: "all" });
+  if ((current.kind === "admin" || current.kind === "system") && state.me.role !== "admin") await renderArticles({ kind: "all" });
+  else if (current.kind === "system") await renderSystem(() => seq === renderSeq);
   else if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
   else if (current.kind === "broken") await renderBroken();
   else if (current.kind === "profile") await renderProfile(current.email, () => seq === renderSeq);

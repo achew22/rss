@@ -1,4 +1,5 @@
 import { fetchFeed, recordIncompleteFetch } from "./fetcher.js";
+import { recordQueueStats } from "./status.js";
 
 const RETRY_DELAY_S = 60;
 
@@ -27,12 +28,15 @@ export async function handleFeedBatch(batch, env, deps = {}) {
   await Promise.all(
     [...byHost.values()].map(async (messages) => {
       for (const message of messages) {
+        const started = Date.now();
         try {
-          await fetchFeed(env, message.body.feedId, deps);
+          const result = await fetchFeed(env, message.body.feedId, deps);
           message.ack();
+          await recordQueueStats(env, { [result.status]: 1, new_articles: result.newItems, fetch_ms: Date.now() - started }, deps.now);
         } catch (err) {
           console.error("fetchFeed failed", message.body.feedId, err);
           message.retry({ delaySeconds: RETRY_DELAY_S });
+          await recordQueueStats(env, { retried: 1 }, deps.now);
         }
       }
     }),
@@ -46,6 +50,7 @@ export async function handleDeadLetters(batch, env, deps = {}) {
       const feedId = message.body?.feedId;
       if (Number.isInteger(feedId)) await recordIncompleteFetch(env, feedId, deps);
       message.ack();
+      await recordQueueStats(env, { dead_lettered: 1 }, deps.now);
     } catch (err) {
       console.error("dead letter handling failed", err);
       message.retry({ delaySeconds: RETRY_DELAY_S });

@@ -3,6 +3,7 @@ import { inviteUser, listUsers, updateUser } from "./admin.js";
 import { authenticateEmail, authMode, PENDING, resolveUser } from "./auth.js";
 import { exportOpml, importOpml, MAX_OPML_BYTES } from "./opml.js";
 import { quotaUsage } from "./quota.js";
+import { systemStatus } from "./status.js";
 import { listSubscriptions, requestRefresh, subscribe, unsubscribe, updateSubscription } from "./subscriptions.js";
 import { HttpError } from "./util.js";
 
@@ -120,6 +121,11 @@ async function route(request, env, deps) {
     if (seg.length === 3 && method === "GET") return json({ users: await listUsers(env) });
     if (seg.length === 3 && method === "POST") return json(await inviteUser(env, user, await readJson(request)), 201);
     if (seg.length === 4 && method === "PATCH") return json(await updateUser(env, user, id(seg[3]), await readJson(request)));
+  }
+
+  if (seg[1] === "admin" && seg[2] === "system" && seg.length === 3 && method === "GET") {
+    if (user.role !== "admin") throw new HttpError(403, "forbidden", "Admin only");
+    return json(await systemStatus(env, deps.now));
   }
 
   throw new HttpError(404, "not_found", "Not found");

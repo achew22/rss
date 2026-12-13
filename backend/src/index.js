@@ -1,5 +1,6 @@
 import { handleApi } from "./api.js";
 import { authenticateEmail } from "./auth.js";
+import { runJob } from "./status.js";
 import { HttpError } from "./util.js";
 import { handleAuth } from "./google.js";
 import { handleDeadLetters, handleFeedBatch } from "./consumer.js";
@@ -32,9 +33,9 @@ export default {
 
   async scheduled(controller, env) {
     if (controller.cron === MAINTENANCE_CRON) {
-      console.log("maintenance", JSON.stringify(await runMaintenance(env)));
+      console.log("maintenance", JSON.stringify(await runJob(env, "maintenance", () => runMaintenance(env))));
     } else {
-      console.log("scheduler", JSON.stringify(await enqueueDueFeeds(env)));
+      console.log("scheduler", JSON.stringify(await runJob(env, "scheduler", () => enqueueDueFeeds(env))));
     }
   },
 
