@@ -63,8 +63,10 @@ button.danger { color: var(--danger); }
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow-y: auto;
 }
+/* The feed list scrolls on its own, so the forms below it stay in reach
+   however many feeds there are. */
+.sidebar nav { flex: 1; min-height: 0; overflow-y: auto; }
 .brand { font-weight: 700; margin: 0; }
 .sidebar ul { list-style: none; margin: 0; padding: 0; }
 .sidebar nav a {
@@ -78,9 +80,17 @@ button.danger { color: var(--danger); }
 }
 .sidebar nav a:hover { background: var(--line); }
 .sidebar nav a[aria-current="page"] { background: var(--accent); color: var(--accent-text); }
+.sidebar .folder ul { margin-left: 0.9rem; }
+.sidebar .folder summary { display: flex; align-items: center; list-style: none; cursor: pointer; }
+.sidebar .folder summary::-webkit-details-marker { display: none; }
+.sidebar .folder summary::before { content: "▸"; width: 0.9rem; flex: none; color: var(--muted); font-size: 0.75rem; }
+.sidebar .folder details[open] > summary::before { content: "▾"; }
+.sidebar .folder summary a { flex: 1; min-width: 0; font-weight: 600; }
+.folder-form { display: flex; align-items: center; gap: 0.4rem; }
+.folder-form input { width: 9rem; }
 .sidebar .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar .count { font-variant-numeric: tabular-nums; font-size: 0.85rem; opacity: 0.8; }
-.add-feed { display: grid; gap: 0.4rem; margin-top: auto; }
+.add-feed { display: grid; gap: 0.4rem; }
 .add-feed input, .add-feed button { width: 100%; min-width: 0; }
 .add-feed label, .invite label { font-size: 0.85rem; color: var(--muted); }
 .opml { display: grid; gap: 0.4rem; font-size: 0.85rem; }
@@ -135,7 +145,7 @@ th { color: var(--muted); font-weight: 500; }
 @media (max-width: 720px) {
   body { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
-  .add-feed { margin-top: 0; }
+  .sidebar nav { max-height: 50vh; }
   main { padding: 1rem; }
 }
 

@@ -82,6 +82,24 @@ export async function unsubscribe(env, user, feedId) {
   if (!sub.meta.changes) throw new HttpError(404, "not_found", "Not subscribed to this feed");
 }
 
+const MAX_FOLDER_CHARS = 100;
+
+/** Changes a subscription's folder. An empty name or null removes it from its folder. */
+export async function updateSubscription(env, user, feedId, body) {
+  if (body.folder === undefined) throw new HttpError(400, "invalid_request", "Nothing to update");
+  if (body.folder !== null && typeof body.folder !== "string") {
+    throw new HttpError(400, "invalid_request", "folder must be a string or null");
+  }
+  const folder = body.folder?.replace(/\s+/g, " ").trim() || null;
+  if (folder && folder.length > MAX_FOLDER_CHARS) {
+    throw new HttpError(400, "invalid_request", `folder must be at most ${MAX_FOLDER_CHARS} characters`);
+  }
+  const result = await env.DB.prepare("UPDATE subscriptions SET folder = ? WHERE user_id = ? AND feed_id = ?")
+    .bind(folder, user.id, feedId).run();
+  if (!result.meta.changes) throw new HttpError(404, "not_found", "Not subscribed to this feed");
+  return getSubscription(env, user, feedId);
+}
+
 /**
  * On-demand refresh. The feed is shared, so the cooldown applies across all
  * of its subscribers; the hourly limit applies to the requesting user.

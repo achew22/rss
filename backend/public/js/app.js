@@ -61,6 +61,13 @@ const view = document.getElementById("view");
 function route() {
   const [, kind, id] = location.hash.split("/");
   if (kind === "feed" && Number(id) > 0) return { kind: "feed", feedId: Number(id) };
+  if (kind === "folder" && id) {
+    try {
+      return { kind: "folder", folder: decodeURIComponent(id) };
+    } catch {
+      return { kind: "all" };
+    }
+  }
   if (kind === "starred" || kind === "admin") return { kind };
   return { kind: "all" };
 }
@@ -73,23 +80,55 @@ async function loadSidebar() {
   return true;
 }
 
+const folderHref = (name) => `#/folder/${encodeURIComponent(name)}`;
+const collapsedFolders = new Set(JSON.parse(localStorage.getItem("collapsedFolders") || "[]"));
+
+/** Category names in display order. */
+function folderNames() {
+  return [...new Set(state.subscriptions.map((s) => s.folder).filter(Boolean))].sort((x, y) => x.localeCompare(y, undefined, { sensitivity: "base" }));
+}
+
+/** Subscriptions in the order the sidebar shows them: unfiled feeds, then each category. */
+function sidebarOrder() {
+  const of = (folder) => state.subscriptions.filter((s) => (s.folder ?? null) === folder);
+  return [...of(null), ...folderNames().flatMap(of)];
+}
+
 function renderSidebar() {
   const current = route();
   const link = (href, label, count, active, title) =>
-    el("li", {},
-      el("a", { href, title, "aria-current": active ? "page" : null },
-        el("span", { className: "label" }, label),
-        count ? el("span", { className: "count", "aria-label": `${count} unread` }, String(count)) : null));
+    el("a", { href, title, "aria-current": active ? "page" : null },
+      el("span", { className: "label" }, label),
+      count ? el("span", { className: "count", "aria-label": `${count} unread` }, String(count)) : null);
+  const feedLink = (s) =>
+    el("li", {}, link(`#/feed/${s.feedId}`, s.title, s.unread, current.kind === "feed" && current.feedId === s.feedId,
+      s.lastError ? `Last fetch failed: ${s.lastError}` : null));
+  const unreadIn = (subs) => subs.reduce((sum, s) => sum + s.unread, 0);
 
-  const total = state.subscriptions.reduce((sum, s) => sum + s.unread, 0);
   const items = [
-    link("#/all", "All articles", total, current.kind === "all"),
-    link("#/starred", "Starred", 0, current.kind === "starred"),
-    ...state.subscriptions.map((s) =>
-      link(`#/feed/${s.feedId}`, s.title, s.unread, current.kind === "feed" && current.feedId === s.feedId,
-        s.lastError ? `Last fetch failed: ${s.lastError}` : null)),
+    el("li", {}, link("#/all", "All articles", unreadIn(state.subscriptions), current.kind === "all")),
+    el("li", {}, link("#/starred", "Starred", 0, current.kind === "starred")),
+    ...state.subscriptions.filter((s) => !s.folder).map(feedLink),
   ];
-  if (state.me.role === "admin") items.push(link("#/admin", "People", 0, current.kind === "admin"));
+  for (const name of folderNames()) {
+    const subs = state.subscriptions.filter((s) => s.folder === name);
+    // A category stays open while one of its feeds is being viewed.
+    const holdsCurrent = current.kind === "feed" && subs.some((s) => s.feedId === current.feedId);
+    const details = el("details", {
+      open: holdsCurrent || !collapsedFolders.has(name),
+      on: {
+        toggle: () => {
+          if (details.open) collapsedFolders.delete(name);
+          else collapsedFolders.add(name);
+          localStorage.setItem("collapsedFolders", JSON.stringify([...collapsedFolders]));
+        },
+      },
+    },
+      el("summary", {}, link(folderHref(name), name, unreadIn(subs), current.kind === "folder" && current.folder === name)),
+      el("ul", {}, ...subs.map(feedLink)));
+    items.push(el("li", { className: "folder" }, details));
+  }
+  if (state.me.role === "admin") items.push(el("li", {}, link("#/admin", "People", 0, current.kind === "admin")));
   document.getElementById("nav").replaceChildren(el("ul", {}, ...items));
 
   const q = state.me.quota.subscriptions;
@@ -178,7 +217,12 @@ async function renderArticles(current) {
     view.replaceChildren(el("p", { className: "empty" }, "You are not subscribed to this feed."));
     return;
   }
-  const heading = current.kind === "feed" ? sub.title : current.kind === "starred" ? "Starred" : "All articles";
+  const inFolder = current.kind === "folder" ? state.subscriptions.filter((s) => s.folder === current.folder) : null;
+  if (inFolder && !inFolder.length) {
+    view.replaceChildren(el("p", { className: "empty" }, "This category has no feeds."));
+    return;
+  }
+  const heading = { feed: sub?.title, folder: current.folder, starred: "Starred", all: "All articles" }[current.kind];
   const list = el("div", { className: "articles" });
   const more = el("button", { type: "button", className: "more", hidden: true }, "Load more");
   const shown = [];
@@ -187,6 +231,7 @@ async function renderArticles(current) {
   const query = () => {
     const q = new URLSearchParams();
     if (current.kind === "feed") q.set("feed", current.feedId);
+    if (current.kind === "folder") q.set("folder", current.folder);
     if (current.kind === "starred") q.set("starred", "1");
     else if (state.unreadOnly) q.set("unread", "1");
     if (cursor) q.set("cursor", cursor);
@@ -210,7 +255,7 @@ async function renderArticles(current) {
     // Mark read only up to the newest article on screen, per feed.
     const newest = new Map();
     for (const a of shown) newest.set(a.feedId, Math.max(newest.get(a.feedId) ?? 0, a.id));
-    const feeds = current.kind === "feed" ? [current.feedId] : state.subscriptions.filter((s) => s.unread).map((s) => s.feedId);
+    const feeds = current.kind === "feed" ? [current.feedId] : (inFolder ?? state.subscriptions).filter((s) => s.unread).map((s) => s.feedId);
     const done = await attempt(() => Promise.all(feeds.map((feedId) =>
       api("POST", `/api/subscriptions/${feedId}/read`, current.kind === "feed" && newest.has(feedId) ? { throughId: newest.get(feedId) } : {}))));
     if (done) await refresh();
@@ -227,6 +272,24 @@ async function renderArticles(current) {
       el("button", { type: "button", on: { click: () => markAllRead() } }, "Mark all read"));
   }
   if (current.kind === "feed") {
+    const folderInput = el("input", { id: "feed-folder", type: "text", value: sub.folder ?? "", placeholder: "None", maxLength: 100, autocomplete: "off" });
+    folderInput.setAttribute("list", "folder-names");
+    tools.append(
+      el("form", {
+        className: "folder-form",
+        on: {
+          submit: async (e) => {
+            e.preventDefault();
+            const updated = await attempt(() => api("PATCH", `/api/subscriptions/${current.feedId}`, { folder: folderInput.value }));
+            if (!updated) return;
+            showStatus(updated.folder ? `Moved to “${updated.folder}”.` : "Removed from its category.");
+            await refresh();
+          },
+        },
+      },
+        el("label", { htmlFor: "feed-folder" }, "Category"), folderInput,
+        el("datalist", { id: "folder-names" }, ...folderNames().map((name) => el("option", { value: name }))),
+        el("button", { type: "submit" }, "Move")));
     tools.append(
       el("button", {
         type: "button",
@@ -364,7 +427,7 @@ async function moveSelection(step, open) {
 }
 
 function goToFeed(step) {
-  const subs = state.subscriptions;
+  const subs = sidebarOrder();
   if (!subs.length) return;
   const current = route();
   const at = current.kind === "feed" ? subs.findIndex((s) => s.feedId === current.feedId) : -1;

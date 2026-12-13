@@ -3,7 +3,7 @@ import { inviteUser, listUsers, updateUser } from "./admin.js";
 import { authenticateEmail, resolveUser } from "./auth.js";
 import { exportOpml, importOpml, MAX_OPML_BYTES } from "./opml.js";
 import { quotaUsage } from "./quota.js";
-import { listSubscriptions, requestRefresh, subscribe, unsubscribe } from "./subscriptions.js";
+import { listSubscriptions, requestRefresh, subscribe, unsubscribe, updateSubscription } from "./subscriptions.js";
 import { HttpError } from "./util.js";
 
 const json = (data, status = 200, headers = {}) =>
@@ -65,6 +65,7 @@ async function route(request, env, deps) {
       const result = await subscribe(env, user, (await readJson(request)).url);
       return json(result.subscription, result.created ? 201 : 200);
     }
+    if (seg.length === 3 && method === "PATCH") return json(await updateSubscription(env, user, id(seg[2]), await readJson(request)));
     if (seg.length === 3 && method === "DELETE") {
       await unsubscribe(env, user, id(seg[2]));
       return new Response(null, { status: 204 });
@@ -99,6 +100,7 @@ async function route(request, env, deps) {
       const q = new URL(request.url).searchParams;
       return json(await listArticles(env, user, {
         feedId: q.has("feed") ? id(q.get("feed")) : null,
+        folder: q.get("folder"),
         unreadOnly: q.get("unread") === "1",
         starred: q.get("starred") === "1",
         cursor: q.get("cursor"),

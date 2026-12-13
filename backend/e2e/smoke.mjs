@@ -184,6 +184,32 @@ try {
   await page.getByRole("link", { name: "Imported Feed" }).waitFor();
   check("OPML import adds new feeds and reports the rest", true);
 
+  // Categories: the import put "Imported Feed" in "Folder"; move another feed there.
+  const folder = page.locator("nav .folder", { hasText: "Folder" });
+  check("imported categories appear in the sidebar with their feeds", await folder.getByRole("link", { name: "Imported Feed" }).count() === 1);
+  await page.getByRole("link", { name: /Plain News/ }).click();
+  await page.getByRole("heading", { name: "Plain News" }).waitFor();
+  await page.getByLabel("Category").fill("Folder");
+  await page.getByRole("button", { name: "Move" }).click();
+  await folder.getByRole("link", { name: /Plain News/ }).waitFor();
+  check("a feed can be moved into a category", true);
+  await folder.getByRole("link", { name: /^Folder/ }).click();
+  await page.getByRole("heading", { name: "Folder" }).waitFor();
+  await waitFor(async () => (await page.locator(".item").count()) === 2, "the category's articles");
+  check("a category view lists only its feeds' articles", (await page.locator(".item .meta").allTextContents()).every((m) => m.startsWith("Plain News")));
+  await folder.locator("summary").click({ position: { x: 4, y: 10 } });
+  check("a category collapses and stays collapsed after reload", !(await folder.locator("details").evaluate((d) => d.open)));
+  await page.reload();
+  await page.locator("nav .folder").first().waitFor();
+  check("collapsed state persists", !(await page.locator("nav .folder details").first().evaluate((d) => d.open)));
+  await page.locator("nav .folder summary").first().click({ position: { x: 4, y: 10 } });
+  await shot("4-categories");
+  await page.getByRole("link", { name: /Plain News/ }).click();
+  await page.getByLabel("Category").fill("");
+  await page.getByRole("button", { name: "Move" }).click();
+  await page.getByText("Removed from its category.").waitFor();
+  check("a feed can be removed from its category", true);
+
   // Keyboard shortcuts.
   await page.goto(`${APP}/#/all`);
   await waitFor(async () => (await page.locator(".item").count()) === 3, "the timeline");

@@ -90,6 +90,37 @@ describe("timeline", () => {
   });
 });
 
+describe("folders", () => {
+  it("moves a subscription between folders and filters the timeline by folder", async () => {
+    const { a, b, feed, ca, cb } = await setup();
+    const other = await makeFeed("https://other.example.com/feed");
+    await subscribeRow(a.id, other.id);
+    await subscribeRow(b.id, feed.id);
+    await addArticles(feed.id, 2);
+    await addArticles(other.id, 3);
+
+    const moved = await ca.patch(`/api/subscriptions/${feed.id}`, { folder: "  Tech   News " });
+    expect(moved.body).toMatchObject({ feedId: feed.id, folder: "Tech News" });
+    expect((await ca.get(`/api/articles?folder=${encodeURIComponent("Tech News")}`)).body.articles).toHaveLength(2);
+    expect((await ca.get("/api/articles?folder=Nope")).body.articles).toEqual([]);
+    expect((await ca.get("/api/articles")).body.articles).toHaveLength(5);
+    // Folders are per user: the same feed is unfiled for someone else.
+    expect((await cb.get("/api/subscriptions")).body.subscriptions[0].folder).toBeNull();
+    expect((await cb.get(`/api/articles?folder=${encodeURIComponent("Tech News")}`)).body.articles).toEqual([]);
+
+    expect((await ca.patch(`/api/subscriptions/${feed.id}`, { folder: "" })).body.folder).toBeNull();
+    expect((await ca.patch(`/api/subscriptions/${feed.id}`, { folder: null })).body.folder).toBeNull();
+  });
+
+  it("validates input and refuses feeds the user is not subscribed to", async () => {
+    const { feed, ca, cb } = await setup();
+    expect((await ca.patch(`/api/subscriptions/${feed.id}`, {})).status).toBe(400);
+    expect((await ca.patch(`/api/subscriptions/${feed.id}`, { folder: 7 })).status).toBe(400);
+    expect((await ca.patch(`/api/subscriptions/${feed.id}`, { folder: "x".repeat(101) })).status).toBe(400);
+    expect((await cb.patch(`/api/subscriptions/${feed.id}`, { folder: "Mine" })).status).toBe(404);
+  });
+});
+
 describe("read state", () => {
   it("marks articles read and unread per user and reports unread counts", async () => {
     const { b, feed, ca, cb } = await setup();

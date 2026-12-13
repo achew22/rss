@@ -25,7 +25,7 @@ function parseCursor(cursor) {
  * with `starred` everything they starred, including feeds they have since
  * left. Article bodies are not included; see getArticle.
  */
-export async function listArticles(env, user, { feedId = null, unreadOnly = false, starred = false, cursor = null } = {}) {
+export async function listArticles(env, user, { feedId = null, folder = null, unreadOnly = false, starred = false, cursor = null } = {}) {
   const from = starred
     ? `article_state st
        JOIN articles a ON a.id = st.article_id
@@ -40,6 +40,10 @@ export async function listArticles(env, user, { feedId = null, unreadOnly = fals
   if (feedId != null) {
     where.push("a.feed_id = ?");
     args.push(feedId);
+  }
+  if (folder != null) {
+    where.push("s.folder = ?");
+    args.push(folder);
   }
   if (unreadOnly) where.push(`NOT ${IS_READ}`);
   const after = parseCursor(cursor);
