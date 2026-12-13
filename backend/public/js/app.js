@@ -666,7 +666,9 @@ async function render() {
   activeView?.dispose();
   activeView = null;
   const current = route();
-  if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
+  // For a member the People page does not exist: its address shows the timeline.
+  if (current.kind === "admin" && state.me.role !== "admin") await renderArticles({ kind: "all" });
+  else if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
   else if (current.kind === "broken") await renderBroken();
   else if (current.kind === "profile") renderProfile();
   else await renderArticles(current);

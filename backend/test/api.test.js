@@ -61,6 +61,14 @@ describe("access control", () => {
     const member = client("friend@example.com");
     expect((await member.get("/api/admin/users")).status).toBe(403);
     expect((await member.post("/api/admin/users", { email: "x@example.com" })).status).toBe(403);
+    // A member cannot change anyone's settings, their own included.
+    const { body: ownerMe } = await owner.get("/api/me");
+    for (const id of [ownerMe.id, friend.id]) {
+      expect((await member.patch(`/api/admin/users/${id}`, { maxSubscriptions: 5000 })).status).toBe(403);
+      expect((await member.patch(`/api/admin/users/${id}`, { disabled: true })).status).toBe(403);
+    }
+    expect((await owner.get("/api/admin/users")).body.users.map((u) => [u.maxSubscriptions, u.disabled])).toEqual([[null, false], [null, false]]);
+    expect((await member.get("/api/me")).body.pendingUsers).toBeUndefined();
 
     expect((await owner.patch(`/api/admin/users/${friend.id}`, { disabled: true })).body.disabled).toBe(true);
     expect((await member.get("/api/me")).body.error).toBe("account_disabled");
