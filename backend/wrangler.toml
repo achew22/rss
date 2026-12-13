@@ -1,0 +1,43 @@
+# New multi-user backend: API + scheduled feed fetcher.
+# Separate Worker from the legacy KV-based app in ../src.
+name = "rss-backend"
+main = "src/index.js"
+compatibility_date = "2024-12-24"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Cloudflare Access: team domain (e.g. "example.cloudflareaccess.com") and the
+# Application Audience (AUD) tag of the Access application in front of this
+# Worker. Requests are rejected until both are set.
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+# This email is provisioned as the admin on first login. Everyone else must be
+# invited by an admin.
+ADMIN_EMAIL = ""
+DEFAULT_MAX_SUBSCRIPTIONS = "200"
+
+# Create with: npx wrangler d1 create rss --config backend/wrangler.toml
+# then:        npx wrangler d1 migrations apply rss --remote --config backend/wrangler.toml
+[[d1_databases]]
+binding = "DB"
+database_name = "rss"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Create with: npx wrangler queues create rss-feed-fetch
+#              npx wrangler queues create rss-feed-fetch-dlq
+[[queues.producers]]
+binding = "FEED_QUEUE"
+queue = "rss-feed-fetch"
+
+[[queues.consumers]]
+queue = "rss-feed-fetch"
+max_batch_size = 10
+max_batch_timeout = 5
+max_concurrency = 5
+max_retries = 3
+dead_letter_queue = "rss-feed-fetch-dlq"
+
+[triggers]
+# Every 5 minutes: enqueue due feeds. Daily: retention and cleanup.
+crons = ["*/5 * * * *", "17 3 * * *"]

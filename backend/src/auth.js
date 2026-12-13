@@ -1,0 +1,106 @@
+import { HttpError, nowSeconds } from "./util.js";
+
+const JWKS_TTL_S = 3600;
+const CLOCK_SKEW_S = 60;
+const jwksCache = new Map(); // team domain -> { keys: Map<kid, CryptoKey>, fetchedAt }
+
+const b64urlToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const b64urlToJson = (s) => JSON.parse(new TextDecoder().decode(b64urlToBytes(s)));
+
+async function loadKeys(teamDomain, fetchImpl) {
+  const res = await fetchImpl(`https://${teamDomain}/cdn-cgi/access/certs`);
+  if (!res.ok) throw new Error(`Access certs request failed: ${res.status}`);
+  const { keys = [] } = await res.json();
+  const map = new Map();
+  for (const jwk of keys) {
+    if (jwk.kty !== "RSA" || !jwk.kid) continue;
+    map.set(jwk.kid, await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
+  }
+  const entry = { keys: map, fetchedAt: nowSeconds() };
+  jwksCache.set(teamDomain, entry);
+  return entry;
+}
+
+async function getKey(teamDomain, kid, fetchImpl) {
+  let entry = jwksCache.get(teamDomain);
+  const stale = !entry || nowSeconds() - entry.fetchedAt > JWKS_TTL_S;
+  // An unknown kid forces one refetch, which covers key rotation.
+  if (stale || !entry.keys.has(kid)) entry = await loadKeys(teamDomain, fetchImpl);
+  return entry.keys.get(kid) ?? null;
+}
+
+/**
+ * Verifies a Cloudflare Access JWT and returns its lowercased email.
+ * The token is checked here, not trusted from the edge, because the Worker
+ * can be reachable on hostnames that Access does not cover.
+ */
+export async function verifyAccessJwt(token, { teamDomain, audience, fetchImpl = fetch, now = nowSeconds() }) {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new HttpError(401, "invalid_token", "Malformed token");
+  let header, claims;
+  try {
+    header = b64urlToJson(parts[0]);
+    claims = b64urlToJson(parts[1]);
+  } catch {
+    throw new HttpError(401, "invalid_token", "Malformed token");
+  }
+  if (header.alg !== "RS256" || !header.kid) throw new HttpError(401, "invalid_token", "Unsupported token");
+
+  const key = await getKey(teamDomain, header.kid, fetchImpl);
+  if (!key) throw new HttpError(401, "invalid_token", "Unknown signing key");
+  const valid = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5", key, b64urlToBytes(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  if (!valid) throw new HttpError(401, "invalid_token", "Bad signature");
+
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (claims.iss !== `https://${teamDomain}`) throw new HttpError(401, "invalid_token", "Wrong issuer");
+  if (!audiences.includes(audience)) throw new HttpError(401, "invalid_token", "Wrong audience");
+  if (typeof claims.exp !== "number" || claims.exp < now - CLOCK_SKEW_S) throw new HttpError(401, "invalid_token", "Token expired");
+  if (typeof claims.nbf === "number" && claims.nbf > now + CLOCK_SKEW_S) throw new HttpError(401, "invalid_token", "Token not yet valid");
+  if (typeof claims.email !== "string" || !claims.email) throw new HttpError(401, "invalid_token", "Token has no email");
+  return claims.email.toLowerCase();
+}
+
+function tokenFrom(request) {
+  const header = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (header) return header;
+  const cookie = request.headers.get("Cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/);
+  return cookie?.[1] ?? null;
+}
+
+/** Email of the caller, as asserted by Cloudflare Access. */
+export async function authenticateEmail(request, env, deps = {}) {
+  // Local development only: set in .dev.vars, never in wrangler.toml.
+  if (env.DEV_USER_EMAIL) return env.DEV_USER_EMAIL.toLowerCase();
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
+    throw new HttpError(500, "auth_not_configured", "Cloudflare Access is not configured");
+  }
+  const token = tokenFrom(request);
+  if (!token) throw new HttpError(401, "unauthenticated", "Missing Cloudflare Access token");
+  return verifyAccessJwt(token, { teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD, ...deps });
+}
+
+/**
+ * Maps an authenticated email to a user row. Access proves who the caller
+ * is; the users table decides whether they were invited.
+ */
+export async function resolveUser(env, email, now = nowSeconds()) {
+  let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
+  if (!user && env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.toLowerCase()) {
+    user = await env.DB.prepare(
+      "INSERT INTO users (email, role, created_at, first_login_at) VALUES (?, 'admin', ?, ?) ON CONFLICT (email) DO UPDATE SET email = email RETURNING *",
+    ).bind(email, now, now).first();
+  }
+  if (!user) throw new HttpError(403, "not_invited", "This account has not been invited");
+  if (user.disabled_at) throw new HttpError(403, "account_disabled", "This account is disabled");
+  if (!user.first_login_at) {
+    await env.DB.prepare("UPDATE users SET first_login_at = ? WHERE id = ?").bind(now, user.id).run();
+    user.first_login_at = now;
+  }
+  return user;
+}
+
+export function _resetJwksCacheForTests() {
+  jwksCache.clear();
+}

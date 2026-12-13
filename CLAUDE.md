@@ -11,6 +11,20 @@ This is an RSS Reader application built on Cloudflare Workers. It includes:
 - **Storage**: Cloudflare KV for persisting feeds, articles, and starred items
 - **Cron**: Automatic feed refresh every 15 minutes
 
+## New Backend (`backend/`)
+
+`backend/` is a separate Worker that will replace the KV-based app in `src/`. It is multi-user
+(Cloudflare Access login, invite-only), stores data in D1, and fetches feeds through a Queue:
+
+- `backend/migrations/` - D1 schema
+- `backend/src/scheduler.js` - cron tick: claims due feeds and enqueues them; daily maintenance
+- `backend/src/consumer.js`, `fetcher.js`, `parser.js` - queue consumer, per-feed fetch, feed parsing
+- `backend/src/auth.js`, `quota.js`, `subscriptions.js`, `admin.js`, `api.js` - auth, quotas and API
+- `backend/test/` - unit tests (`npm run test:backend`; also run by `npm test`)
+
+`fast-xml-parser` is the one runtime dependency, used by the backend only. Run it locally with
+`npm run dev:backend`; set `DEV_USER_EMAIL` and `ADMIN_EMAIL` in `backend/.dev.vars` to skip Access.
+
 ## Development Commands
 
 ```bash

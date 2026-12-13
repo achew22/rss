@@ -1,0 +1,24 @@
+import { handleApi } from "./api.js";
+import { handleFeedBatch } from "./consumer.js";
+import { enqueueDueFeeds, runMaintenance } from "./scheduler.js";
+
+const MAINTENANCE_CRON = "17 3 * * *";
+
+export default {
+  async fetch(request, env) {
+    if (new URL(request.url).pathname.startsWith("/api/")) return handleApi(request, env);
+    return new Response("Not found", { status: 404 });
+  },
+
+  async scheduled(controller, env) {
+    if (controller.cron === MAINTENANCE_CRON) {
+      console.log("maintenance", JSON.stringify(await runMaintenance(env)));
+    } else {
+      console.log("scheduler", JSON.stringify(await enqueueDueFeeds(env)));
+    }
+  },
+
+  async queue(batch, env) {
+    await handleFeedBatch(batch, env);
+  },
+};
