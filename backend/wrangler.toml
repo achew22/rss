@@ -5,6 +5,10 @@ main = "src/index.js"
 compatibility_date = "2024-12-24"
 compatibility_flags = ["nodejs_compat"]
 
+# Only the Access-protected hostname serves this Worker.
+workers_dev = false
+preview_urls = false
+
 # Deploying this takes rss.achew22.com over from the legacy Worker.
 routes = [
   { pattern = "rss.achew22.com", custom_domain = true }
@@ -14,11 +18,11 @@ routes = [
 # Cloudflare Access: team domain (e.g. "example.cloudflareaccess.com") and the
 # Application Audience (AUD) tag of the Access application in front of this
 # Worker. Requests are rejected until both are set.
-ACCESS_TEAM_DOMAIN = ""
-ACCESS_AUD = ""
-# This email is provisioned as the admin on first login. Everyone else must be
+ACCESS_TEAM_DOMAIN = "visionics.cloudflareaccess.com"
+ACCESS_AUD = "1fa2f2fbadbd43e86ce196a5a963e3265fe927ad01aae912f4001eceab34cb52"
+# ADMIN_EMAIL is a secret (npx wrangler secret put ADMIN_EMAIL --config backend/wrangler.toml).
+# That email is provisioned as the admin on first login; everyone else must be
 # invited by an admin.
-ADMIN_EMAIL = ""
 DEFAULT_MAX_SUBSCRIPTIONS = "200"
 
 # Create with: npx wrangler d1 create rss --config backend/wrangler.toml
@@ -26,7 +30,7 @@ DEFAULT_MAX_SUBSCRIPTIONS = "200"
 [[d1_databases]]
 binding = "DB"
 database_name = "rss"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "ffbb4aec-aef3-4932-89b6-d7bdc62787e6"
 migrations_dir = "migrations"
 
 # Create with (24h retention is the free-plan maximum):
