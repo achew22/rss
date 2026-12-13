@@ -20,9 +20,10 @@ routes = [
 # Worker. Requests are rejected until both are set.
 ACCESS_TEAM_DOMAIN = "visionics.cloudflareaccess.com"
 ACCESS_AUD = "1fa2f2fbadbd43e86ce196a5a963e3265fe927ad01aae912f4001eceab34cb52"
-# ADMIN_EMAIL is a secret (npx wrangler secret put ADMIN_EMAIL --config backend/wrangler.toml).
-# That email is provisioned as the admin on first login; everyone else must be
-# invited by an admin.
+# Admin bootstrap: the first person to log in while there are no users becomes
+# the admin; everyone else must be invited by an admin. To pin the admin to one
+# address instead, set the optional ADMIN_EMAIL secret:
+#   npx wrangler secret put ADMIN_EMAIL --config backend/wrangler.toml
 DEFAULT_MAX_SUBSCRIPTIONS = "200"
 
 # Create with: npx wrangler d1 create rss --config backend/wrangler.toml

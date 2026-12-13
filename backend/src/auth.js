@@ -84,12 +84,26 @@ export async function authenticateEmail(request, env, deps = {}) {
 /**
  * Maps an authenticated email to a user row. Access proves who the caller
  * is; the users table decides whether they were invited.
+ *
+ * The admin is bootstrapped one of two ways. If ADMIN_EMAIL is set, only
+ * that address becomes admin. Otherwise the first person to log in while
+ * the users table is empty becomes admin.
  */
 export async function resolveUser(env, email, now = nowSeconds()) {
   let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
-  if (!user && env.ADMIN_EMAIL && email === env.ADMIN_EMAIL.toLowerCase()) {
+  if (!user && env.ADMIN_EMAIL) {
+    if (email === env.ADMIN_EMAIL.toLowerCase()) {
+      user = await env.DB.prepare(
+        "INSERT INTO users (email, role, created_at, first_login_at) VALUES (?, 'admin', ?, ?) ON CONFLICT (email) DO UPDATE SET email = email RETURNING *",
+      ).bind(email, now, now).first();
+    }
+  } else if (!user) {
+    // The emptiness check is part of the insert, so two simultaneous first
+    // logins cannot both become admin.
     user = await env.DB.prepare(
-      "INSERT INTO users (email, role, created_at, first_login_at) VALUES (?, 'admin', ?, ?) ON CONFLICT (email) DO UPDATE SET email = email RETURNING *",
+      `INSERT INTO users (email, role, created_at, first_login_at)
+       SELECT ?, 'admin', ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)
+       RETURNING *`,
     ).bind(email, now, now).first();
   }
   if (!user) throw new HttpError(403, "not_invited", "This account has not been invited");

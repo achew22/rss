@@ -94,6 +94,25 @@ describe("resolveUser", () => {
     expect((await resolveUser(e, "owner@example.com", NOW + 1)).id).toBe(user.id);
   });
 
+  it("without ADMIN_EMAIL, makes the first login the admin and refuses later strangers", async () => {
+    const open = { ...env, ADMIN_EMAIL: "" };
+    expect(await resolveUser(open, "first@example.com", NOW)).toMatchObject({ role: "admin", first_login_at: NOW });
+    await expect(resolveUser(open, "second@example.com", NOW)).rejects.toMatchObject({ code: "not_invited" });
+    expect((await resolveUser(open, "first@example.com", NOW + 1)).role).toBe("admin");
+  });
+
+  it("gives admin to only one of several simultaneous first logins", async () => {
+    const open = { ...env, ADMIN_EMAIL: "" };
+    const results = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => resolveUser(open, `u${i}@example.com`, NOW)));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+    expect(n).toBe(1);
+  });
+
+  it("with ADMIN_EMAIL set, does not make a different first login the admin", async () => {
+    await expect(resolveUser(e, "stranger@example.com", NOW)).rejects.toMatchObject({ code: "not_invited" });
+  });
+
   it("admits invited users, records first login, and refuses everyone else", async () => {
     const invited = await makeUser("friend@example.com");
     expect(await resolveUser(e, "friend@example.com", NOW + 5)).toMatchObject({ id: invited.id, role: "member", first_login_at: NOW + 5 });
