@@ -24,10 +24,13 @@ routes = [
 ACCESS_TEAM_DOMAIN = "visionics.cloudflareaccess.com"
 ACCESS_AUD = "1fa2f2fbadbd43e86ce196a5a963e3265fe927ad01aae912f4001eceab34cb52"
 # Admin bootstrap: the first person to log in while there are no users becomes
-# the admin; everyone else must be invited by an admin. To pin the admin to one
+# the admin; everyone else starts with a feed limit of 0 until approved. To pin the admin to one
 # address instead, set the optional ADMIN_EMAIL secret:
 #   npx wrangler secret put ADMIN_EMAIL --config backend/wrangler.toml
 DEFAULT_MAX_SUBSCRIPTIONS = "200"
+# "Sign in with Google". Setting this and the GOOGLE_CLIENT_SECRET secret
+# switches login from Cloudflare Access to Google. The client ID is public.
+# GOOGLE_CLIENT_ID = "....apps.googleusercontent.com"
 
 # Create with: npx wrangler d1 create rss --config backend/wrangler.toml
 # then:        npx wrangler d1 migrations apply rss --remote --config backend/wrangler.toml

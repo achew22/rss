@@ -80,6 +80,7 @@ export async function runMaintenance(env, now = nowSeconds()) {
     env.DB.prepare(`SELECT COUNT(*) AS n FROM feeds WHERE ${orphanFeeds}`).bind(now - ORPHAN_FEED_S),
     env.DB.prepare(`DELETE FROM feeds WHERE ${orphanFeeds}`).bind(now - ORPHAN_FEED_S),
     env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?").bind(now - 2 * 86400),
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
   ]);
   return {
     articlesDeleted: results[0].results[0].n,

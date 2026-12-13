@@ -17,6 +17,14 @@ function el(tag, props = {}, ...children) {
 
 class ApiError extends Error {}
 
+/** Thrown when the server asks for a sign-in; `url` starts it. */
+class SignInRequired extends ApiError {
+  constructor(message, url) {
+    super(message);
+    this.url = url;
+  }
+}
+
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -25,6 +33,7 @@ async function api(method, path, body) {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
+  if (res.status === 401 && data?.signIn) throw new SignInRequired(data.message, data.signIn);
   if (!res.ok) throw new ApiError(data?.message || `Request failed (${res.status})`);
   return data;
 }
@@ -52,6 +61,11 @@ async function attempt(action) {
     return await action();
   } catch (err) {
     if (leaving) return undefined;
+    // The session ended while the page was open.
+    if (err instanceof SignInRequired) {
+      renderSignIn(err.url);
+      return undefined;
+    }
     showStatus(err instanceof ApiError ? err.message : "Something went wrong. Try again.", true);
     if (!(err instanceof ApiError)) console.error(err);
     return undefined;
@@ -488,6 +502,35 @@ function emptyMessage(current, sub) {
   return state.unreadOnly ? "Nothing unread." : "No articles yet. New feeds are fetched within a minute.";
 }
 
+// ---- signing in and out ----------------------------------------------------
+
+const SIGN_IN_PROBLEMS = {
+  failed: "Signing in did not work. Try again.",
+  unverified: "Google has not verified that email address, so it cannot be used to sign in.",
+  disabled: "This account is disabled.",
+  closed: "Too many accounts are waiting for approval. Try again later.",
+};
+
+function renderSignIn(url) {
+  activeView?.dispose();
+  activeView = null;
+  document.body.classList.add("signed-out");
+  const problem = SIGN_IN_PROBLEMS[new URLSearchParams(location.search).get("signin")];
+  statusEl.hidden = true;
+  view.replaceChildren(
+    el("div", { className: "sign-in" },
+      el("h1", {}, "RSS Reader"),
+      problem ? el("p", { className: "notice", role: "alert" }, problem) : null,
+      el("p", {}, "Sign in to read your feeds. A new account can add feeds once an admin has approved it."),
+      el("p", {}, el("a", { className: "button", href: url }, "Sign in with Google"))));
+}
+
+async function signOut() {
+  const res = await attempt(() => fetch("/auth/logout", { method: "POST" }));
+  if (res?.ok) location.assign("/");
+  else if (res) showStatus("Signing out did not work. Try again.", true);
+}
+
 // ---- profile ---------------------------------------------------------------
 
 async function importOpmlFile(e) {
@@ -527,6 +570,7 @@ function renderProfile() {
       row("Feeds added this hour", `${q.subscribePerHour.used} of ${q.subscribePerHour.limit}`),
       row("Manual refreshes this hour", `${q.refreshPerHour.used} of ${q.refreshPerHour.limit}`),
       row("Imports this hour", `${q.importPerHour.used} of ${q.importPerHour.limit}`))),
+    me.auth === "google" ? el("p", {}, el("button", { type: "button", on: { click: signOut } }, "Sign out")) : null,
     el("section", { className: "opml" },
       el("h2", {}, "Import and export"),
       el("p", { className: "hint" }, "OPML is the file format feed readers use to exchange subscription lists. Importing adds the feeds in the file, with their categories; feeds you already have are skipped."),
@@ -684,7 +728,7 @@ let goPending = false;
 let goTimer;
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || shortcutsDialog.open) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || shortcutsDialog.open || !state.me) return;
   const target = e.target;
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target.isContentEditable) return;
 
@@ -737,5 +781,6 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("hashchange", render);
 
 loadSidebar().then(render, (err) => {
+  if (err instanceof SignInRequired) return renderSignIn(err.url);
   view.replaceChildren(el("p", { className: "empty" }, err instanceof ApiError ? err.message : "Could not load the reader."));
 });

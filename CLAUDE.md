@@ -14,12 +14,14 @@ This is an RSS Reader application built on Cloudflare Workers. It includes:
 ## New Backend (`backend/`)
 
 `backend/` is a separate Worker that will replace the KV-based app in `src/`. It is multi-user
-(Cloudflare Access login; anyone can sign up, but an account has a feed limit of 0 until an admin approves it), stores data in D1, and fetches feeds through a Queue:
+(Google sign-in or Cloudflare Access; anyone can sign up, but an account has a feed limit of 0 until an admin approves it), stores data in D1, and fetches feeds through a Queue:
 
 - `backend/migrations/` - D1 schema
 - `backend/src/scheduler.js` - cron tick: claims due feeds and enqueues them; daily maintenance
 - `backend/src/consumer.js`, `fetcher.js`, `parser.js` - queue consumer, per-feed fetch, feed parsing
 - `backend/src/auth.js`, `quota.js`, `subscriptions.js`, `admin.js`, `api.js` - auth, quotas and API
+- `backend/src/google.js` - "Sign in with Google" (OIDC code flow with PKCE) and sessions; active when
+  `GOOGLE_CLIENT_ID` and the `GOOGLE_CLIENT_SECRET` secret are set, otherwise Cloudflare Access is used
 - `backend/src/articles.js` - timeline, article bodies, read and starred state
 - `backend/src/opml.js` - OPML import and export
 - `backend/public/` - frontend (vanilla JS), served as static assets by the same Worker

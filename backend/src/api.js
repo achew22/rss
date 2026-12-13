@@ -1,6 +1,6 @@
 import { getArticle, listArticles, markFeedRead, setArticleState } from "./articles.js";
 import { inviteUser, listUsers, updateUser } from "./admin.js";
-import { authenticateEmail, PENDING, resolveUser } from "./auth.js";
+import { authenticateEmail, authMode, PENDING, resolveUser } from "./auth.js";
 import { exportOpml, importOpml, MAX_OPML_BYTES } from "./opml.js";
 import { quotaUsage } from "./quota.js";
 import { listSubscriptions, requestRefresh, subscribe, unsubscribe, updateSubscription } from "./subscriptions.js";
@@ -56,7 +56,7 @@ async function route(request, env, deps) {
   const seg = pathname.split("/").filter(Boolean); // ["api", ...]
 
   if (seg[1] === "me" && seg.length === 2 && method === "GET") {
-    const me = { id: user.id, email: user.email, role: user.role, quota: await quotaUsage(env, user) };
+    const me = { id: user.id, email: user.email, role: user.role, auth: authMode(env), quota: await quotaUsage(env, user) };
     me.pendingApproval = user.role === "member" && user.invited_by == null && user.max_subscriptions === 0;
     if (user.role === "admin") {
       me.pendingUsers = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE ${PENDING} AND disabled_at IS NULL`).first()).n;
@@ -131,7 +131,9 @@ export async function handleApi(request, env, deps = {}) {
   } catch (err) {
     if (err instanceof HttpError) {
       const headers = err.extra.retryAfter ? { "Retry-After": String(err.extra.retryAfter) } : {};
-      return json({ error: err.code, message: err.message, ...err.extra }, err.status, headers);
+      // Tells the page whether to offer the sign-in button.
+      const signIn = err.status === 401 && authMode(env) === "google" ? { signIn: "/auth/login" } : {};
+      return json({ error: err.code, message: err.message, ...signIn, ...err.extra }, err.status, headers);
     }
     console.error("unhandled API error", err);
     return json({ error: "internal_error", message: "Internal error" }, 500);

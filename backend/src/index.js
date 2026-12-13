@@ -1,4 +1,5 @@
 import { handleApi } from "./api.js";
+import { handleAuth } from "./google.js";
 import { handleDeadLetters, handleFeedBatch } from "./consumer.js";
 import { enqueueDueFeeds, runMaintenance } from "./scheduler.js";
 
@@ -6,7 +7,9 @@ const MAINTENANCE_CRON = "17 3 * * *";
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname.startsWith("/api/")) return handleApi(request, env);
+    const { pathname } = new URL(request.url);
+    if (pathname.startsWith("/api/")) return handleApi(request, env);
+    if (pathname.startsWith("/auth/")) return handleAuth(request, env);
     return new Response("Not found", { status: 404 });
   },
 

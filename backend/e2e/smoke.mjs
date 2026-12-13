@@ -367,6 +367,21 @@ try {
 
   check("no page errors", problems.length === 0, problems.join(" | "));
 
+  // Signed out (Google sign-in mode): the API answers 401 with the sign-in address.
+  const anon = await browser.newContext();
+  const page3 = await anon.newPage();
+  const errors3 = [];
+  page3.on("pageerror", (e) => errors3.push(e.message));
+  await page3.route("**/api/**", (r) => r.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "unauthenticated", message: "Sign in to continue", signIn: "/auth/login" }) }));
+  await page3.goto(`${APP}/?signin=disabled`);
+  const signInLink = page3.getByRole("link", { name: "Sign in with Google" });
+  await signInLink.waitFor();
+  check("a signed-out visitor gets a sign-in link and the reason the last attempt failed",
+    (await signInLink.getAttribute("href")) === "/auth/login" && (await page3.getByRole("alert").textContent()) === "This account is disabled."
+      && !(await page3.locator(".sidebar").isVisible()) && errors3.length === 0, errors3.join(" | "));
+  if (SHOTS) await page3.screenshot({ path: `${SHOTS}/6-sign-in.png` });
+  await anon.close();
+
   // The sanitizer must hold on its own: repeat the hostile article with the
   // Content-Security-Policy switched off.
   const bare = await browser.newContext({ bypassCSP: true });

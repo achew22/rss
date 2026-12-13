@@ -1,15 +1,16 @@
+import { googleEnabled, sessionEmail } from "./google.js";
 import { HttpError, nowSeconds } from "./util.js";
 
 const JWKS_TTL_S = 3600;
 const CLOCK_SKEW_S = 60;
-const jwksCache = new Map(); // team domain -> { keys: Map<kid, CryptoKey>, fetchedAt }
+const jwksCache = new Map(); // JWKS URL -> { keys: Map<kid, CryptoKey>, fetchedAt }
 
 const b64urlToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const b64urlToJson = (s) => JSON.parse(new TextDecoder().decode(b64urlToBytes(s)));
 
-async function loadKeys(teamDomain, fetchImpl) {
-  const res = await fetchImpl(`https://${teamDomain}/cdn-cgi/access/certs`);
-  if (!res.ok) throw new Error(`Access certs request failed: ${res.status}`);
+async function loadKeys(jwksUrl, fetchImpl) {
+  const res = await fetchImpl(jwksUrl);
+  if (!res.ok) throw new Error(`Signing keys request failed: ${res.status}`);
   const { keys = [] } = await res.json();
   const map = new Map();
   for (const jwk of keys) {
@@ -17,24 +18,23 @@ async function loadKeys(teamDomain, fetchImpl) {
     map.set(jwk.kid, await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
   }
   const entry = { keys: map, fetchedAt: nowSeconds() };
-  jwksCache.set(teamDomain, entry);
+  jwksCache.set(jwksUrl, entry);
   return entry;
 }
 
-async function getKey(teamDomain, kid, fetchImpl) {
-  let entry = jwksCache.get(teamDomain);
+async function getKey(jwksUrl, kid, fetchImpl) {
+  let entry = jwksCache.get(jwksUrl);
   const stale = !entry || nowSeconds() - entry.fetchedAt > JWKS_TTL_S;
   // An unknown kid forces one refetch, which covers key rotation.
-  if (stale || !entry.keys.has(kid)) entry = await loadKeys(teamDomain, fetchImpl);
+  if (stale || !entry.keys.has(kid)) entry = await loadKeys(jwksUrl, fetchImpl);
   return entry.keys.get(kid) ?? null;
 }
 
 /**
- * Verifies a Cloudflare Access JWT and returns its lowercased email.
- * The token is checked here, not trusted from the edge, because the Worker
- * can be reachable on hostnames that Access does not cover.
+ * Verifies an RS256 JWT against the issuer's published keys and returns its
+ * claims. Signature, issuer, audience and validity period are checked.
  */
-export async function verifyAccessJwt(token, { teamDomain, audience, fetchImpl = fetch, now = nowSeconds() }) {
+export async function verifyJwt(token, { jwksUrl, issuers, audience, fetchImpl = fetch, now = nowSeconds() }) {
   const parts = token.split(".");
   if (parts.length !== 3) throw new HttpError(401, "invalid_token", "Malformed token");
   let header, claims;
@@ -46,7 +46,7 @@ export async function verifyAccessJwt(token, { teamDomain, audience, fetchImpl =
   }
   if (header.alg !== "RS256" || !header.kid) throw new HttpError(401, "invalid_token", "Unsupported token");
 
-  const key = await getKey(teamDomain, header.kid, fetchImpl);
+  const key = await getKey(jwksUrl, header.kid, fetchImpl);
   if (!key) throw new HttpError(401, "invalid_token", "Unknown signing key");
   const valid = await crypto.subtle.verify(
     "RSASSA-PKCS1-v1_5", key, b64urlToBytes(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
@@ -54,10 +54,22 @@ export async function verifyAccessJwt(token, { teamDomain, audience, fetchImpl =
   if (!valid) throw new HttpError(401, "invalid_token", "Bad signature");
 
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (claims.iss !== `https://${teamDomain}`) throw new HttpError(401, "invalid_token", "Wrong issuer");
+  if (!issuers.includes(claims.iss)) throw new HttpError(401, "invalid_token", "Wrong issuer");
   if (!audiences.includes(audience)) throw new HttpError(401, "invalid_token", "Wrong audience");
   if (typeof claims.exp !== "number" || claims.exp < now - CLOCK_SKEW_S) throw new HttpError(401, "invalid_token", "Token expired");
   if (typeof claims.nbf === "number" && claims.nbf > now + CLOCK_SKEW_S) throw new HttpError(401, "invalid_token", "Token not yet valid");
+  return claims;
+}
+
+/**
+ * Verifies a Cloudflare Access JWT and returns its lowercased email.
+ * The token is checked here, not trusted from the edge, because the Worker
+ * can be reachable on hostnames that Access does not cover.
+ */
+export async function verifyAccessJwt(token, { teamDomain, audience, fetchImpl, now }) {
+  const claims = await verifyJwt(token, {
+    jwksUrl: `https://${teamDomain}/cdn-cgi/access/certs`, issuers: [`https://${teamDomain}`], audience, fetchImpl, now,
+  });
   if (typeof claims.email !== "string" || !claims.email) throw new HttpError(401, "invalid_token", "Token has no email");
   return claims.email.toLowerCase();
 }
@@ -69,10 +81,19 @@ function tokenFrom(request) {
   return cookie?.[1] ?? null;
 }
 
-/** Email of the caller, as asserted by Cloudflare Access. */
+/** How callers prove who they are: "dev", "google" (session cookie) or "access". */
+export function authMode(env) {
+  if (env.DEV_USER_EMAIL) return "dev";
+  return googleEnabled(env) ? "google" : "access";
+}
+
+/** Email of the caller. */
 export async function authenticateEmail(request, env, deps = {}) {
   // Local development only: set in .dev.vars, never in wrangler.toml.
   if (env.DEV_USER_EMAIL) return env.DEV_USER_EMAIL.toLowerCase();
+  // Once Google sign-in is configured it is the only way in: an Access
+  // token is no longer accepted.
+  if (googleEnabled(env)) return sessionEmail(request, env, deps.now);
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
     throw new HttpError(500, "auth_not_configured", "Cloudflare Access is not configured");
   }
@@ -82,8 +103,8 @@ export async function authenticateEmail(request, env, deps = {}) {
 }
 
 /**
- * Maps an authenticated email to a user row. Access proves who the caller
- * is. Anyone Access admits gets an account, but an account nobody invited
+ * Maps an authenticated email to a user row. Google sign-in or Access proves
+ * who the caller is. Anyone they admit gets an account, but an account nobody invited
  * starts with a feed limit of 0 and can do nothing until an admin raises it.
  *
  * The admin is bootstrapped one of two ways. If ADMIN_EMAIL is set, only

@@ -101,6 +101,14 @@ table.profile th { color: var(--muted); font-weight: 500; padding-right: 2rem; }
 .account a { color: inherit; }
 .account a[aria-current="page"] { color: var(--text); font-weight: 600; }
 .item { scroll-margin-top: 0.5rem; }
+body.signed-out { display: block; }
+body.signed-out .sidebar { display: none; }
+body.signed-out main { margin: 0 auto; }
+.sign-in { max-width: 28rem; margin: 15vh auto 0; }
+a.button {
+  display: inline-block; padding: 0.55rem 1rem; border-radius: 6px; text-decoration: none; font-weight: 600;
+  background: var(--accent); color: var(--accent-text);
+}
 .end-spacer { height: 100vh; padding-top: 2rem; color: var(--muted); border-top: 1px solid var(--line); }
 .account { font-size: 0.8rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 
