@@ -368,6 +368,25 @@ async function unsubscribeFrom(sub) {
   return (await attempt(() => api("DELETE", `/api/subscriptions/${sub.feedId}`))) !== undefined;
 }
 
+/** Groups the stored fetch error into a few kinds, for filtering the broken feeds list. */
+function problemKind(s) {
+  const error = s.lastError ?? "";
+  const code = Number(/^HTTP (\d{3})$/.exec(error)?.[1] ?? 0);
+  if (s.status === "gone" || code === 410) return "Removed by the site";
+  if (code === 404) return "Not found (404)";
+  if (code === 401 || code === 403) return "Access refused";
+  if (code === 429) return "Asked too often (429)";
+  if (code >= 500) return "Server error";
+  if (error === "Not an RSS, Atom or JSON feed") return "Not a feed";
+  if (error.startsWith("Invalid XML")) return "Malformed feed";
+  if (error.startsWith("Timed out")) return "Timed out";
+  if (error.startsWith("Feed is larger") || error.startsWith("Fetch did not complete")) return "Too large";
+  return "Other";
+}
+
+// The problem kind shown on the broken feeds page; kept while the page is re-rendered.
+let brokenFilter = "";
+
 async function renderBroken() {
   const broken = state.subscriptions.filter(isBroken);
   const header = el("header", { className: "view-header" }, el("h1", {}, "Broken feeds"));
@@ -375,21 +394,112 @@ async function renderBroken() {
     view.replaceChildren(header, el("p", { className: "empty" }, "No broken feeds."));
     return;
   }
-  const rows = broken.map((s) =>
-    el("tr", {},
+  const kinds = new Map();
+  for (const s of broken) kinds.set(problemKind(s), (kinds.get(problemKind(s)) ?? 0) + 1);
+  if (!kinds.has(brokenFilter)) brokenFilter = "";
+  const listed = broken.filter((s) => !brokenFilter || problemKind(s) === brokenFilter);
+
+  const selected = new Set();
+  const boxes = new Map();
+  const count = el("span", { className: "hint", role: "status" });
+  const retryAll = el("button", { type: "button" }, "Retry selected");
+  const removeAll = el("button", { type: "button", className: "danger" }, "Unsubscribe selected");
+  const selectAll = el("input", { type: "checkbox", "aria-label": "Select all listed feeds" });
+  const sync = () => {
+    count.textContent = `${selected.size} of ${listed.length} selected`;
+    retryAll.disabled = removeAll.disabled = selected.size === 0;
+    selectAll.checked = selected.size === listed.length;
+    selectAll.indeterminate = selected.size > 0 && selected.size < listed.length;
+  };
+  selectAll.addEventListener("change", () => {
+    for (const s of listed) {
+      if (selectAll.checked) selected.add(s);
+      else selected.delete(s);
+      boxes.get(s).checked = selectAll.checked;
+    }
+    sync();
+  });
+
+  retryAll.addEventListener("click", async () => {
+    let queued = 0;
+    let recent = 0;
+    for (const s of selected) {
+      let result;
+      try {
+        result = await api("POST", `/api/subscriptions/${s.feedId}/refresh`);
+      } catch (err) {
+        // Most likely the hourly limit on manual refreshes.
+        showStatus(`Queued ${queued} of ${selected.size}. Stopped: ${err instanceof ApiError ? err.message : "the request failed"}.`, true);
+        return;
+      }
+      if (result.queued) queued++;
+      else if (result.reason === "recently_fetched") recent++;
+    }
+    showStatus(`Queued ${queued} feed${queued === 1 ? "" : "s"} for another try.${recent ? ` ${recent} were tried in the last 5 minutes and were skipped.` : ""} Reload in a minute to see the result.`);
+  });
+
+  removeAll.addEventListener("click", async () => {
+    if (!confirm(`Unsubscribe from ${selected.size} feed${selected.size === 1 ? "" : "s"}? Their read and unread state is deleted; starred articles are kept.`)) return;
+    let done = 0;
+    for (const s of selected) {
+      showStatus(`Unsubscribing ${done + 1} of ${selected.size}…`);
+      if ((await attempt(() => api("DELETE", `/api/subscriptions/${s.feedId}`))) === undefined) break;
+      done++;
+    }
+    if (done === selected.size) showStatus(`Unsubscribed from ${done} feed${done === 1 ? "" : "s"}.`);
+    await refresh();
+  });
+
+  /** Subscribes to the corrected address, keeps the category, and drops the broken subscription. */
+  const changeAddress = async (s, url) => {
+    const created = await attempt(() => api("POST", "/api/subscriptions", { url }));
+    if (!created) return;
+    if (created.feedId === s.feedId) return showStatus("That is the address this feed already has.", true);
+    if (s.folder && !created.folder) await attempt(() => api("PATCH", `/api/subscriptions/${created.feedId}`, { folder: s.folder }));
+    if ((await attempt(() => api("DELETE", `/api/subscriptions/${s.feedId}`))) === undefined) return;
+    showStatus(`Now following ${created.url} in place of the broken address. Its articles appear within a minute.`);
+    await refresh();
+  };
+
+  const rows = listed.map((s) => {
+    const box = el("input", {
+      type: "checkbox", "aria-label": `Select ${s.title}`,
+      on: { change: () => { if (box.checked) selected.add(s); else selected.delete(s); sync(); } },
+    });
+    boxes.set(s, box);
+    const urlInput = el("input", { type: "text", inputMode: "url", value: s.url, required: true, "aria-label": `New address for ${s.title}`, autocomplete: "off" });
+    const form = el("form", {
+      className: "address-form", hidden: true,
+      on: { submit: (e) => { e.preventDefault(); changeAddress(s, urlInput.value); } },
+    }, urlInput, el("button", { type: "submit" }, "Save"), el("button", { type: "button", on: { click: () => { form.hidden = true; } } }, "Cancel"));
+    return el("tr", {},
+      el("td", {}, box),
       el("td", {},
         el("a", { href: `#/feed/${s.feedId}` }, s.title),
-        el("div", { className: "feed-url" }, el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.url))),
+        s.folder ? el("span", { className: "hint" }, ` · ${s.folder}`) : null,
+        el("div", { className: "feed-url" }, el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.url)),
+        form),
       el("td", {}, explainError(s)),
       el("td", {}, s.lastSuccessAt ? formatDate(s.lastSuccessAt) : "Never"),
       el("td", { className: "row-actions" },
         el("button", { type: "button", on: { click: () => requestRefresh(s.feedId) } }, "Retry"),
-        el("button", { type: "button", className: "danger", on: { click: async () => { if (await unsubscribeFrom(s)) await refresh(); } } }, "Unsubscribe"))));
+        el("button", { type: "button", on: { click: () => { form.hidden = false; urlInput.focus(); urlInput.select(); } } }, "Change address"),
+        el("button", { type: "button", className: "danger", on: { click: async () => { if (await unsubscribeFrom(s)) await refresh(); } } }, "Unsubscribe")));
+  });
+
+  const filter = el("select", { id: "broken-filter", on: { change: () => { brokenFilter = filter.value; render(); } } },
+    el("option", { value: "" }, `All problems (${broken.length})`),
+    ...[...kinds].sort((a, b) => b[1] - a[1]).map(([kind, n]) => el("option", { value: kind, selected: kind === brokenFilter }, `${kind} (${n})`)));
+
+  sync();
   view.replaceChildren(
     header,
     el("p", { className: "hint" }, "These feeds have never been fetched successfully, have failed at least 3 times in a row, or were removed by their site. Failing feeds are retried less and less often, at most once a day."),
+    el("div", { className: "bulk" },
+      el("label", { htmlFor: "broken-filter" }, "Show"), filter,
+      retryAll, removeAll, count),
     el("table", { className: "broken-table" },
-      el("thead", {}, el("tr", {}, ...["Feed", "Problem", "Last worked", ""].map((h) => el("th", { scope: "col" }, h)))),
+      el("thead", {}, el("tr", {}, el("th", { scope: "col" }, selectAll), ...["Feed", "Problem", "Last worked", ""].map((h) => el("th", { scope: "col" }, h)))),
       el("tbody", {}, ...rows)));
 }
 

@@ -392,7 +392,40 @@ try {
   await page.getByRole("heading", { name: "Broken feeds" }).waitFor();
   const brokenRow = page.getByRole("row", { name: /missing\.xml/ });
   check("the broken feeds page explains the problem", (await brokenRow.textContent()).includes("No feed at this address (404)") && (await brokenRow.textContent()).includes("Never"));
+  // Cleanup tools: filter by problem, select, and correct an address.
+  check("the problem filter counts each kind", (await page.getByLabel("Show").locator("option").allTextContents()).includes("Not found (404) (1)"));
+  check("bulk actions are off until something is selected", await page.getByRole("button", { name: "Unsubscribe selected" }).isDisabled());
+  await page.getByLabel("Select all listed feeds").check();
+  check("select all selects the listed feeds", (await page.getByText(/^\d+ of \d+ selected$/).textContent()).startsWith("1 of 1")
+    && await page.getByRole("button", { name: "Retry selected" }).isEnabled());
   await shot("5-broken");
+  await brokenRow.getByRole("button", { name: "Change address" }).click();
+  await brokenRow.getByLabel(/New address for/).fill(`http://localhost:${FEED_PORT}/moved.xml`);
+  await brokenRow.getByRole("button", { name: "Save" }).click();
+  await page.getByText(/in place of the broken address/).waitFor();
+  await waitFor(async () => (await page.locator("nav a", { hasText: "missing.xml" }).count()) === 0
+    && (await page.locator("nav a", { hasText: "moved.xml" }).count()) === 1, "the sidebar to show the new address");
+  check("changing the address replaces the broken subscription", true);
+  // moved.xml does not exist either, so it shows up as broken; put the original back for the checks below.
+  await waitFor(async () => {
+    await page.reload();
+    await page.locator("nav ul").first().waitFor();
+    return (await page.getByRole("row", { name: /moved\.xml/ }).count()) === 1;
+  }, "the replacement to be fetched");
+  await page.getByLabel("Select all listed feeds").check();
+  await page.getByRole("button", { name: "Unsubscribe selected" }).click();
+  await page.getByText("No broken feeds.").waitFor();
+  check("bulk unsubscribe removes the selected feeds", (await page.getByRole("link", { name: /Broken feeds/ }).count()) === 0);
+  await page.locator("#feed-url").fill(`http://localhost:${FEED_PORT}/missing.xml`);
+  await page.getByRole("button", { name: "Subscribe", exact: true }).click();
+  await page.locator("nav a", { hasText: "missing.xml" }).waitFor();
+  await waitFor(async () => {
+    await page.reload();
+    await page.locator("nav ul").first().waitFor();
+    return (await page.getByRole("link", { name: /Broken feeds/ }).count()) === 1;
+  }, "the failed fetch to be recorded again");
+  await page.getByRole("link", { name: /Broken feeds/ }).click();
+  await page.getByRole("heading", { name: "Broken feeds" }).waitFor();
   await brokenRow.getByRole("link", { name: /missing\.xml/ }).first().click();
   await page.getByText(/This feed is broken\. No feed at this address/).waitFor();
   await page.getByText("No articles: this feed has never been fetched successfully.").waitFor();
