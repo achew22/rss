@@ -27,7 +27,7 @@ describe("enqueueDueFeeds", () => {
   it("limits feeds per host per tick, most overdue first", async () => {
     const user = await makeUser();
     const ids = [];
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 23; i++) {
       const f = await makeFeed(`https://busy.example.com/feed/${i}`, { next_fetch_at: NOW - 100 + i });
       await subscribeRow(user.id, f.id);
       ids.push(f.id);
@@ -36,8 +36,8 @@ describe("enqueueDueFeeds", () => {
     await subscribeRow(user.id, other.id);
 
     const e = testEnv();
-    expect(await enqueueDueFeeds(e, NOW)).toEqual({ due: 9, enqueued: 6 });
-    expect(e.FEED_QUEUE.sent.map((m) => m.feedId)).toEqual([...ids.slice(0, 5), other.id]);
+    expect(await enqueueDueFeeds(e, NOW)).toEqual({ due: 24, enqueued: 21 });
+    expect(e.FEED_QUEUE.sent.map((m) => m.feedId)).toEqual([...ids.slice(0, 20), other.id]);
     // The rest are still due and go out on the next tick.
     expect((await enqueueDueFeeds(e, NOW + 300)).enqueued).toBe(3);
   });

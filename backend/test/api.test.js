@@ -177,6 +177,36 @@ describe("quotas", () => {
     expect((await a.post("/api/subscriptions", { url: "https://example.com/again" })).status).toBe(429);
   });
 
+  it("reports each feed's health", async () => {
+    await makeUser("a@example.com");
+    const a = client("a@example.com");
+    const urls = ["pending", "ok", "failing", "broken", "never", "gone"].map((n) => `https://example.com/${n}`);
+    const ids = {};
+    for (const url of urls) ids[url.split("/").pop()] = (await a.post("/api/subscriptions", { url })).body.feedId;
+    const set = (id, sql) => env.DB.prepare(`UPDATE feeds SET ${sql} WHERE id = ?`).bind(id).run();
+    await set(ids.ok, "last_success_at = 100, last_fetch_at = 100");
+    await set(ids.failing, "last_success_at = 100, consecutive_failures = 2, last_error = 'HTTP 503', last_status = 503");
+    await set(ids.broken, "last_success_at = 100, consecutive_failures = 3, last_error = 'HTTP 404', last_status = 404");
+    await set(ids.never, "consecutive_failures = 1, last_error = 'Not an RSS, Atom or JSON feed', last_status = 200");
+    await set(ids.gone, "last_success_at = 100, disabled_at = 200, last_error = 'Feed is gone (410)', last_status = 410");
+
+    const { body } = await a.get("/api/subscriptions");
+    const status = Object.fromEntries(body.subscriptions.map((s) => [s.url.split("/").pop(), s.status]));
+    expect(status).toEqual({ pending: "pending", ok: "ok", failing: "failing", broken: "broken", never: "broken", gone: "gone" });
+    expect(body.subscriptions.find((s) => s.feedId === ids.broken)).toMatchObject({ consecutiveFailures: 3, lastStatus: 404, lastError: "HTTP 404" });
+  });
+
+  it("puts a gone feed back into rotation on manual refresh", async () => {
+    await makeUser("a@example.com");
+    const a = client("a@example.com");
+    const { body: sub } = await a.post("/api/subscriptions", { url: "https://example.com/feed.xml" });
+    await env.DB.prepare("UPDATE feeds SET disabled_at = 5, last_fetch_at = 5").run();
+    a.queue.sent.length = 0;
+    expect(await a.post(`/api/subscriptions/${sub.feedId}/refresh`)).toMatchObject({ status: 202, body: { queued: true } });
+    expect(a.queue.sent).toEqual([{ feedId: sub.feedId }]);
+    expect((await env.DB.prepare("SELECT disabled_at FROM feeds").first()).disabled_at).toBeNull();
+  });
+
   it("applies a shared per-feed cooldown and a per-user hourly limit to manual refresh", async () => {
     await makeUser("a@example.com");
     await makeUser("b@example.com");

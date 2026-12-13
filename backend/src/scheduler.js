@@ -2,7 +2,8 @@ import { MAX_BACKOFF_S } from "./fetcher.js";
 import { chunk, nowSeconds } from "./util.js";
 
 const MAX_FEEDS_PER_TICK = 500;
-const MAX_PER_HOST_PER_TICK = 5;
+// Hosting services such as FeedBurner serve many unrelated feeds from one host.
+const MAX_PER_HOST_PER_TICK = 20;
 const QUEUE_BATCH = 100; // Queues sendBatch limit
 const SQL_IN_BATCH = 90; // D1 allows 100 bound parameters per statement
 

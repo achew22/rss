@@ -11,7 +11,33 @@ const INITIAL_UNREAD = 10;
 const SUBSCRIPTION_COLUMNS = `
   f.id AS feedId, f.url, COALESCE(s.title_override, f.title, f.url) AS title, f.site_url AS siteUrl,
   s.folder, s.created_at AS subscribedAt, f.last_success_at AS lastSuccessAt,
+  f.last_fetch_at AS lastFetchAt, f.next_fetch_at AS nextFetchAt, f.last_status AS lastStatus,
+  f.consecutive_failures AS consecutiveFailures,
   f.last_error AS lastError, f.disabled_at IS NOT NULL AS disabled`;
+
+/** Failed fetches in a row after which a feed that used to work counts as broken. */
+export const BROKEN_AFTER_FAILURES = 3;
+
+/**
+ * One word for the feed's health:
+ *   ok      - the last fetch worked
+ *   pending - no fetch has finished yet
+ *   failing - the last fetch failed, but the feed worked recently
+ *   broken  - it has never worked, or has failed several times in a row
+ *   gone    - the server said the feed was removed (410); it is no longer checked
+ */
+export function feedStatus(row) {
+  if (row.disabled) return "gone";
+  if (row.consecutiveFailures > 0) {
+    return row.lastSuccessAt == null || row.consecutiveFailures >= BROKEN_AFTER_FAILURES ? "broken" : "failing";
+  }
+  return row.lastSuccessAt == null ? "pending" : "ok";
+}
+
+const present = (row) => {
+  const disabled = Boolean(row.disabled);
+  return { ...row, disabled, status: feedStatus({ ...row, disabled }) };
+};
 
 export async function listSubscriptions(env, user) {
   const { results } = await env.DB.prepare(
@@ -19,7 +45,7 @@ export async function listSubscriptions(env, user) {
       WHERE s.user_id = ? ORDER BY title COLLATE NOCASE`,
   ).bind(user.id).all();
   const unread = await unreadCounts(env, user);
-  return results.map((r) => ({ ...r, disabled: Boolean(r.disabled), unread: unread.get(r.feedId) ?? 0 }));
+  return results.map((r) => ({ ...present(r), unread: unread.get(r.feedId) ?? 0 }));
 }
 
 async function getSubscription(env, user, feedId) {
@@ -27,7 +53,7 @@ async function getSubscription(env, user, feedId) {
     `SELECT ${SUBSCRIPTION_COLUMNS} FROM subscriptions s JOIN feeds f ON f.id = s.feed_id
       WHERE s.user_id = ? AND s.feed_id = ?`,
   ).bind(user.id, feedId).first();
-  return row ? { ...row, disabled: Boolean(row.disabled) } : null;
+  return row ? present(row) : null;
 }
 
 export async function subscribe(env, user, inputUrl, now = nowSeconds()) {
@@ -110,7 +136,6 @@ export async function requestRefresh(env, user, feedId, now = nowSeconds()) {
        JOIN subscriptions s ON s.feed_id = f.id WHERE s.user_id = ? AND f.id = ?`,
   ).bind(user.id, feedId).first();
   if (!feed) throw new HttpError(404, "not_found", "Not subscribed to this feed");
-  if (feed.disabled_at) return { queued: false, reason: "feed_disabled" };
 
   const readyAt = (feed.last_fetch_at ?? 0) + REFRESH_COOLDOWN_S;
   if (readyAt > now) return { queued: false, reason: "recently_fetched", retryAfter: readyAt - now };
@@ -118,7 +143,9 @@ export async function requestRefresh(env, user, feedId, now = nowSeconds()) {
   await consumeRateLimit(env, user.id, "refresh", now);
   // last_fetch_at is stamped now so that a second request inside the
   // cooldown is refused even before the queued fetch has run.
-  await env.DB.prepare("UPDATE feeds SET last_fetch_at = ? WHERE id = ?").bind(now, feed.id).run();
+  // Asking for a refresh also puts a feed the server reported as gone (410)
+  // back into rotation; if it is still gone, the fetch disables it again.
+  await env.DB.prepare("UPDATE feeds SET last_fetch_at = ?, disabled_at = NULL WHERE id = ?").bind(now, feed.id).run();
   const enqueued = await claimAndEnqueue(env, [feed.id], now);
   return enqueued ? { queued: true } : { queued: false, reason: "queue_unavailable" };
 }

@@ -68,7 +68,7 @@ function route() {
       return { kind: "all" };
     }
   }
-  if (kind === "starred" || kind === "admin") return { kind };
+  if (kind === "starred" || kind === "admin" || kind === "broken") return { kind };
   return { kind: "all" };
 }
 
@@ -78,6 +78,40 @@ async function loadSidebar() {
   state.subscriptions = subs.subscriptions;
   renderSidebar();
   return true;
+}
+
+// ---- feed health -----------------------------------------------------------
+
+const isBroken = (s) => s.status === "broken" || s.status === "gone";
+
+/** The stored fetch error in words a reader can act on. */
+function explainError(s) {
+  const error = s.lastError ?? "";
+  const http = /^HTTP (\d{3})$/.exec(error);
+  const code = http ? Number(http[1]) : null;
+  if (s.status === "gone" || code === 410) return "The site says this feed was removed for good. It is no longer checked.";
+  if (code === 404) return "No feed at this address (404). It was probably moved or deleted.";
+  if (code === 401 || code === 403) return `The site refuses to serve this feed to the reader (${code}).`;
+  if (code === 429) return "The site says it is being asked too often (429). It will be tried again later.";
+  if (code >= 500) return `The site's server returned an error (${code}).`;
+  if (code) return `The site answered with an unexpected status (${code}).`;
+  if (error === "Not an RSS, Atom or JSON feed") return "This address returns something that is not a feed, usually a web page.";
+  if (error.startsWith("Invalid XML")) return "The feed's XML is malformed and could not be read.";
+  if (error.startsWith("Timed out")) return "The site took too long to answer.";
+  if (error.startsWith("Feed is larger")) return "The feed is too large to fetch.";
+  if (error.startsWith("Fetch did not complete")) return "The feed could not be processed. It may be too large.";
+  return error ? `The fetch failed: ${error}.` : "The fetch failed.";
+}
+
+/** One sentence on the feed's health for the feed page, or null when it is fine. */
+function healthNotice(s) {
+  if (s.status === "pending") return "This feed has not been fetched yet. A large import can take up to an hour to work through.";
+  if (s.status === "ok") return null;
+  const since = s.lastSuccessAt ? `It last worked on ${formatDate(s.lastSuccessAt)}.` : "It has never been fetched successfully.";
+  if (s.status === "gone") return `${explainError(s)} ${since} Use Refresh to check it once more.`;
+  const tries = `${s.consecutiveFailures} failed ${s.consecutiveFailures === 1 ? "try" : "tries"} in a row`;
+  const next = s.nextFetchAt ? ` Next try: ${formatDate(s.nextFetchAt)}.` : "";
+  return `${s.status === "broken" ? "This feed is broken." : "The last fetch failed."} ${explainError(s)} ${since} (${tries}.)${next}`;
 }
 
 const folderHref = (name) => `#/folder/${encodeURIComponent(name)}`;
@@ -96,18 +130,27 @@ function sidebarOrder() {
 
 function renderSidebar() {
   const current = route();
-  const link = (href, label, count, active, title) =>
-    el("a", { href, title, "aria-current": active ? "page" : null },
+  // `warning` is the text read out and shown on hover for the broken marker.
+  const link = (href, label, count, active, { title = null, warning = null, className = null } = {}) =>
+    el("a", { href, title, className, "aria-current": active ? "page" : null },
+      warning ? el("span", { className: "broken-mark", role: "img", "aria-label": warning, title: warning }, "!") : null,
       el("span", { className: "label" }, label),
       count ? el("span", { className: "count", "aria-label": `${count} unread` }, String(count)) : null);
   const feedLink = (s) =>
-    el("li", {}, link(`#/feed/${s.feedId}`, s.title, s.unread, current.kind === "feed" && current.feedId === s.feedId,
-      s.lastError ? `Last fetch failed: ${s.lastError}` : null));
+    el("li", {}, link(`#/feed/${s.feedId}`, s.title, s.unread, current.kind === "feed" && current.feedId === s.feedId, {
+      warning: isBroken(s) ? `Broken: ${explainError(s)}` : null,
+      className: isBroken(s) ? "broken" : null,
+      title: s.status === "failing" ? `Last fetch failed: ${explainError(s)}` : s.status === "pending" ? "Not fetched yet" : null,
+    }));
+  const brokenCount = state.subscriptions.filter(isBroken).length;
   const unreadIn = (subs) => subs.reduce((sum, s) => sum + s.unread, 0);
 
   const items = [
     el("li", {}, link("#/all", "All articles", unreadIn(state.subscriptions), current.kind === "all")),
     el("li", {}, link("#/starred", "Starred", 0, current.kind === "starred")),
+    brokenCount ? el("li", {}, el("a", { href: "#/broken", className: "broken", "aria-current": current.kind === "broken" ? "page" : null },
+      el("span", { className: "label" }, "Broken feeds"),
+      el("span", { className: "count", "aria-label": `${brokenCount} broken` }, String(brokenCount)))) : null,
     ...state.subscriptions.filter((s) => !s.folder).map(feedLink),
   ];
   for (const name of folderNames()) {
@@ -124,12 +167,14 @@ function renderSidebar() {
         },
       },
     },
-      el("summary", {}, link(folderHref(name), name, unreadIn(subs), current.kind === "folder" && current.folder === name)),
+      el("summary", {}, link(folderHref(name), name, unreadIn(subs), current.kind === "folder" && current.folder === name, {
+        warning: subs.some(isBroken) ? `${subs.filter(isBroken).length} broken in this category` : null,
+      })),
       el("ul", {}, ...subs.map(feedLink)));
     items.push(el("li", { className: "folder" }, details));
   }
   if (state.me.role === "admin") items.push(el("li", {}, link("#/admin", "People", 0, current.kind === "admin")));
-  document.getElementById("nav").replaceChildren(el("ul", {}, ...items));
+  document.getElementById("nav").replaceChildren(el("ul", {}, ...items.filter(Boolean)));
 
   const q = state.me.quota.subscriptions;
   document.getElementById("account").textContent = `${state.me.email} · ${q.used} of ${q.limit} feeds`;
@@ -206,9 +251,51 @@ function articleItem(article) {
 
   const original = article.url ? el("a", { href: article.url, target: "_blank", rel: "noopener noreferrer" }, "Open original") : null;
   item.append(details, el("p", { className: "actions" }, original, starButton, readButton));
-  details.addEventListener("toggle", () => { if (details.open) setCurrent(item, false); });
+  // On click, not on toggle: toggle events arrive late, and one from an
+  // earlier keyboard move would take the selection back from a newer one.
+  details.querySelector("summary").addEventListener("click", () => setCurrent(item, false));
   controls.set(item, { details, original, starButton, readButton });
   return item;
+}
+
+/** Asks for a fetch now. Returns true when one was queued. */
+async function requestRefresh(feedId) {
+  const result = await attempt(() => api("POST", `/api/subscriptions/${feedId}/refresh`));
+  if (!result) return false;
+  if (result.queued) showStatus("Fetch queued. The result shows up within a minute.");
+  else if (result.reason === "recently_fetched") showStatus(`Fetched recently. Try again in ${Math.ceil(result.retryAfter / 60)} min.`);
+  else showStatus("This feed cannot be refreshed right now.");
+  return Boolean(result.queued);
+}
+
+async function unsubscribeFrom(sub) {
+  if (!confirm(`Unsubscribe from “${sub.title}”?`)) return false;
+  return (await attempt(() => api("DELETE", `/api/subscriptions/${sub.feedId}`))) !== undefined;
+}
+
+async function renderBroken() {
+  const broken = state.subscriptions.filter(isBroken);
+  const header = el("header", { className: "view-header" }, el("h1", {}, "Broken feeds"));
+  if (!broken.length) {
+    view.replaceChildren(header, el("p", { className: "empty" }, "No broken feeds."));
+    return;
+  }
+  const rows = broken.map((s) =>
+    el("tr", {},
+      el("td", {},
+        el("a", { href: `#/feed/${s.feedId}` }, s.title),
+        el("div", { className: "feed-url" }, el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.url))),
+      el("td", {}, explainError(s)),
+      el("td", {}, s.lastSuccessAt ? formatDate(s.lastSuccessAt) : "Never"),
+      el("td", { className: "row-actions" },
+        el("button", { type: "button", on: { click: () => requestRefresh(s.feedId) } }, "Retry"),
+        el("button", { type: "button", className: "danger", on: { click: async () => { if (await unsubscribeFrom(s)) await refresh(); } } }, "Unsubscribe"))));
+  view.replaceChildren(
+    header,
+    el("p", { className: "hint" }, "These feeds have never been fetched successfully, have failed at least 3 times in a row, or were removed by their site. Failing feeds are retried less and less often, at most once a day."),
+    el("table", { className: "broken-table" },
+      el("thead", {}, el("tr", {}, ...["Feed", "Problem", "Last worked", ""].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, ...rows)));
 }
 
 async function renderArticles(current) {
@@ -246,7 +333,7 @@ async function renderArticles(current) {
     list.append(...page.articles.map(articleItem));
     cursor = page.nextCursor;
     more.hidden = !cursor;
-    if (!shown.length) list.replaceChildren(el("p", { className: "empty" }, emptyMessage(current)));
+    if (!shown.length) list.replaceChildren(el("p", { className: "empty" }, emptyMessage(current, sub)));
   };
   more.addEventListener("click", loadPage);
 
@@ -294,21 +381,14 @@ async function renderArticles(current) {
       el("button", {
         type: "button",
         on: {
-          click: async () => {
-            const result = await attempt(() => api("POST", `/api/subscriptions/${current.feedId}/refresh`));
-            if (!result) return;
-            if (result.queued) showStatus("Refresh queued. New articles appear within a minute.");
-            else if (result.reason === "recently_fetched") showStatus(`Fetched recently. Try again in ${Math.ceil(result.retryAfter / 60)} min.`);
-            else showStatus("This feed cannot be refreshed right now.");
-          },
+          click: () => requestRefresh(current.feedId),
         },
       }, "Refresh"),
       el("button", {
         type: "button", className: "danger",
         on: {
           click: async () => {
-            if (!confirm(`Unsubscribe from “${sub.title}”?`)) return;
-            if ((await attempt(() => api("DELETE", `/api/subscriptions/${current.feedId}`))) === undefined) return;
+            if (!(await unsubscribeFrom(sub))) return;
             location.hash = "#/all";
             await refresh();
           },
@@ -317,18 +397,42 @@ async function renderArticles(current) {
   }
 
   const header = el("header", { className: "view-header" }, el("h1", {}, heading), tools);
-  const notice = sub?.lastError ? el("p", { className: "notice" }, `The last fetch of this feed failed: ${sub.lastError}`) : null;
+  const health = sub ? healthNotice(sub) : null;
+  const notice = health ? el("p", { className: sub.status === "pending" ? "notice pending" : "notice", role: "status" }, health) : null;
   view.replaceChildren(...[header, notice, list, more].filter(Boolean));
   await loadPage();
 }
 
-function emptyMessage(current) {
+function emptyMessage(current, sub) {
   if (current.kind === "starred") return "No starred articles yet.";
   if (!state.subscriptions.length) return "Add a feed to get started.";
+  // A feed that has never been fetched has no articles; "Nothing unread" would be misleading.
+  if (sub && !sub.lastSuccessAt) return sub.status === "pending" ? "No articles yet: waiting for the first fetch." : "No articles: this feed has never been fetched successfully.";
   return state.unreadOnly ? "Nothing unread." : "No articles yet. New feeds are fetched within a minute.";
 }
 
 // ---- admin -----------------------------------------------------------------
+
+/** Per-person feed limit. An empty field means the default limit. */
+function quotaForm(u) {
+  const input = el("input", {
+    type: "number", min: 0, max: 10000, step: 1, value: u.maxSubscriptions ?? "", placeholder: "Default",
+    "aria-label": `Feed limit for ${u.email}`,
+  });
+  return el("form", {
+    className: "quota-form",
+    on: {
+      submit: async (e) => {
+        e.preventDefault();
+        const maxSubscriptions = input.value.trim() === "" ? null : Number(input.value);
+        const updated = await attempt(() => api("PATCH", `/api/admin/users/${u.id}`, { maxSubscriptions }));
+        if (!updated) return;
+        showStatus(maxSubscriptions === null ? `${u.email} now has the default feed limit.` : `${u.email} can now have ${maxSubscriptions} feeds.`);
+        await refresh();
+      },
+    },
+  }, input, el("button", { type: "submit" }, "Save"));
+}
 
 async function renderAdmin(isLatest) {
   if (state.me.role !== "admin") {
@@ -343,7 +447,8 @@ async function renderAdmin(isLatest) {
       el("td", {}, u.email),
       el("td", {}, u.role),
       el("td", {}, u.disabled ? "Disabled" : u.firstLoginAt ? "Active" : "Invited"),
-      el("td", {}, `${u.subscriptions} of ${u.maxSubscriptions ?? state.me.quota.subscriptions.limit}`),
+      el("td", {}, String(u.subscriptions)),
+      el("td", {}, quotaForm(u)),
       el("td", {}, u.id === state.me.id ? null : el("button", {
         type: "button",
         on: { click: async () => { if (await attempt(() => api("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled }))) render(); } },
@@ -367,7 +472,7 @@ async function renderAdmin(isLatest) {
     el("header", { className: "view-header" }, el("h1", {}, "People")),
     form,
     el("table", {},
-      el("thead", {}, el("tr", {}, ...["Email", "Role", "Status", "Feeds", ""].map((h) => el("th", { scope: "col" }, h)))),
+      el("thead", {}, el("tr", {}, ...["Email", "Role", "Status", "Feeds", "Feed limit", ""].map((h) => el("th", { scope: "col" }, h)))),
       el("tbody", {}, ...rows)));
 }
 
@@ -383,6 +488,7 @@ async function render() {
   activeView = null;
   const current = route();
   if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
+  else if (current.kind === "broken") await renderBroken();
   else await renderArticles(current);
 }
 

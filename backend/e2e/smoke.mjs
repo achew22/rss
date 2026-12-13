@@ -49,6 +49,13 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures.push(name);
 };
 
+// A worker left over from an earlier run would answer in place of the one
+// started below and make the checks fail for reasons unrelated to the code.
+if (await fetch(`http://localhost:${APP_PORT}/`).then(() => true, () => false)) {
+  console.error(`Port ${APP_PORT} is already in use. Stop that process and run again.`);
+  process.exit(2);
+}
+
 const feedServer = http.createServer((req, res) => {
   if (req.url === "/pixel.png") return res.writeHead(200, { "Content-Type": "image/png" }).end(PIXEL);
   if (req.url.startsWith("/posts/")) return res.writeHead(200, { "Content-Type": "text/html" }).end("<p>original article</p>");
@@ -166,6 +173,12 @@ try {
   await page.getByRole("button", { name: "Invite" }).click();
   await page.getByRole("cell", { name: "friend@example.com" }).waitFor();
   check("admin can invite a user", (await page.getByRole("row", { name: /friend@example.com/ }).textContent()).includes("Invited"));
+  const friendRow = page.getByRole("row", { name: /friend@example.com/ });
+  await friendRow.getByLabel("Feed limit for friend@example.com").fill("5");
+  await friendRow.getByRole("button", { name: "Save" }).click();
+  await page.getByText("friend@example.com can now have 5 feeds.").waitFor();
+  await waitFor(async () => (await page.getByLabel("Feed limit for friend@example.com").inputValue()) === "5", "the saved limit");
+  check("admin can change a person's feed limit", true);
   await shot("3-people");
 
   // OPML: export downloads the current subscriptions; importing a file adds feeds.
@@ -199,6 +212,8 @@ try {
   check("a category view lists only its feeds' articles", (await page.locator(".item .meta").allTextContents()).every((m) => m.startsWith("Plain News")));
   await folder.locator("summary").click({ position: { x: 4, y: 10 } });
   check("a category collapses and stays collapsed after reload", !(await folder.locator("details").evaluate((d) => d.open)));
+  // The toggle event that saves the state fires after the click returns.
+  await waitFor(() => page.evaluate(() => (localStorage.getItem("collapsedFolders") ?? "").includes("Folder")), "the collapsed state to be saved");
   await page.reload();
   await page.locator("nav .folder").first().waitFor();
   check("collapsed state persists", !(await page.locator("nav .folder details").first().evaluate((d) => d.open)));
@@ -265,6 +280,31 @@ try {
   await page.keyboard.press("Shift+A");
   await waitFor(async () => (await page.locator(".item.unread").count()) === 0, "Shift+A to mark all read");
   check("Shift+A marks all read", true);
+
+  // A feed whose address returns 404 is shown as broken.
+  await page.locator("#feed-url").fill(`http://localhost:${FEED_PORT}/missing.xml`);
+  await page.getByRole("button", { name: "Subscribe", exact: true }).click();
+  // Let the page finish its own reload of the sidebar before reloading it here.
+  await page.locator("nav a", { hasText: "missing.xml" }).waitFor();
+  await waitFor(async () => {
+    await page.reload();
+    await page.locator("nav ul").first().waitFor();
+    return (await page.getByRole("link", { name: /Broken feeds/ }).count()) === 1;
+  }, "the failed fetch to be recorded");
+  const brokenLink = page.locator("nav a.broken", { hasText: "missing.xml" });
+  check("a broken feed is marked in the sidebar", (await brokenLink.locator(".broken-mark").getAttribute("aria-label")).startsWith("Broken: No feed at this address"));
+  await page.getByRole("link", { name: /Broken feeds/ }).click();
+  await page.getByRole("heading", { name: "Broken feeds" }).waitFor();
+  const brokenRow = page.getByRole("row", { name: /missing\.xml/ });
+  check("the broken feeds page explains the problem", (await brokenRow.textContent()).includes("No feed at this address (404)") && (await brokenRow.textContent()).includes("Never"));
+  await shot("5-broken");
+  await brokenRow.getByRole("link", { name: /missing\.xml/ }).first().click();
+  await page.getByText(/This feed is broken\. No feed at this address/).waitFor();
+  await page.getByText("No articles: this feed has never been fetched successfully.").waitFor();
+  check("a broken feed's page says it is broken, not that nothing is unread", true);
+  await page.getByRole("button", { name: "Unsubscribe" }).click();
+  await waitFor(async () => (await page.getByRole("link", { name: /Broken feeds/ }).count()) === 0, "the broken feed to go");
+  check("the broken feeds entry disappears when none are left", true);
 
   // Unsubscribe.
   await page.getByRole("link", { name: /Plain News/ }).click();
