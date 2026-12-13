@@ -55,7 +55,14 @@ const formatDate = (seconds) => dateFormat.format(new Date(seconds * 1000));
 
 // ---- state and routing -----------------------------------------------------
 
-const state = { me: null, subscriptions: [], unreadOnly: localStorage.getItem("unreadOnly") === "1" };
+const state = {
+  me: null,
+  subscriptions: [],
+  unreadOnly: localStorage.getItem("unreadOnly") === "1",
+  // Expanded: every article is shown in full and is marked read when it is
+  // scrolled past. Otherwise the list shows titles that open on demand.
+  expanded: localStorage.getItem("expanded") !== "0",
+};
 const view = document.getElementById("view");
 
 function route() {
@@ -206,10 +213,33 @@ function setCurrent(item, scroll = "nearest") {
   if (scroll) item.scrollIntoView({ block: scroll });
 }
 
-function articleItem(article) {
+/** `watch`, when given, starts observing the item for the expanded view. */
+function articleItem(article, watch) {
   const item = el("article", { className: `item${article.read ? "" : " unread"}` });
   const body = el("div", { className: "content" });
   let loaded = false;
+  // In the expanded view the content is fetched only once the item is near
+  // the window, so a page of 50 articles does not make 50 requests at once.
+  let near = false;
+  // Set when the reader marks the article unread by hand, so that scrolling
+  // past it does not mark it read again.
+  let keepUnread = false;
+
+  const loadBody = async () => {
+    if (loaded) return;
+    loaded = true;
+    body.textContent = "Loading…";
+    const full = await attempt(() => api("GET", `/api/articles/${article.id}`));
+    if (!full) {
+      loaded = false;
+      body.textContent = "";
+      return;
+    }
+    // The only place feed HTML enters the page: always through the sanitizer.
+    body.replaceChildren(sanitizeArticleHtml(full.contentHtml, article.url));
+    if (!body.hasChildNodes()) body.textContent = "This article has no content in the feed.";
+    if (alignedItem === item) item.scrollIntoView({ block: "start" });
+  };
 
   const setRead = async (read) => {
     if (article.read === read) return;
@@ -236,26 +266,20 @@ function articleItem(article) {
     },
   }, article.starred ? "★ Starred" : "☆ Star");
 
-  const readButton = el("button", { type: "button", on: { click: () => setRead(!article.read) } },
+  const readButton = el("button", { type: "button", on: { click: () => { keepUnread = article.read; setRead(!article.read); } } },
     article.read ? "Mark unread" : "Mark read");
 
   const details = el("details", {
+    open: Boolean(watch),
     on: {
       toggle: async () => {
-        if (!details.open || loaded) return;
-        loaded = true;
-        body.textContent = "Loading…";
-        const full = await attempt(() => api("GET", `/api/articles/${article.id}`));
-        if (!full) {
-          loaded = false;
-          body.textContent = "";
+        if (!details.open) return;
+        if (watch) {
+          if (near) await loadBody();
           return;
         }
-        // The only place feed HTML enters the page: always through the sanitizer.
-        body.replaceChildren(sanitizeArticleHtml(full.contentHtml, article.url));
-        if (!body.hasChildNodes()) body.textContent = "This article has no content in the feed.";
-        if (alignedItem === item) item.scrollIntoView({ block: "start" });
-        setRead(true);
+        await loadBody();
+        if (loaded) setRead(true);
       },
     },
   },
@@ -269,7 +293,13 @@ function articleItem(article) {
   // On click, not on toggle: toggle events arrive late, and one from an
   // earlier keyboard move would take the selection back from a newer one.
   details.querySelector("summary").addEventListener("click", () => setCurrent(item, false));
-  controls.set(item, { details, original, starButton, readButton });
+  controls.set(item, {
+    details, original, starButton, readButton,
+    markRead: () => setRead(true),
+    cameNear: () => { near = true; if (details.open) loadBody(); },
+    scrolledPast: () => { if (!keepUnread) setRead(true); },
+  });
+  watch?.(item);
   return item;
 }
 
@@ -345,12 +375,29 @@ async function renderArticles(current) {
     more.disabled = false;
     if (!page) return;
     shown.push(...page.articles);
-    list.append(...page.articles.map(articleItem));
+    list.append(...page.articles.map((a) => articleItem(a, watch)));
     cursor = page.nextCursor;
     more.hidden = !cursor;
     if (!shown.length) list.replaceChildren(el("p", { className: "empty" }, emptyMessage(current, sub)));
   };
   more.addEventListener("click", loadPage);
+
+  // Expanded view: three observers, all released when the view is replaced.
+  let watch = null;
+  const observers = [];
+  if (state.expanded) {
+    const observer = (callback, options) => {
+      const o = new IntersectionObserver((entries) => entries.forEach(callback), options);
+      observers.push(o);
+      return o;
+    };
+    const nearby = observer((e) => { if (e.isIntersecting) controls.get(e.target)?.cameNear(); }, { rootMargin: "1200px 0px" });
+    // Read once the whole article is above the top edge of the window.
+    const passed = observer((e) => { if (!e.isIntersecting && e.boundingClientRect.bottom <= 0) controls.get(e.target)?.scrolledPast(); });
+    watch = (item) => { nearby.observe(item); passed.observe(item); };
+    // Reaching the end of the list loads the next page.
+    observer((e) => { if (e.isIntersecting && !more.hidden && !more.disabled) loadPage(); }, { rootMargin: "600px 0px" }).observe(more);
+  }
 
   const markAllRead = async () => {
     if (current.kind === "starred") return;
@@ -362,9 +409,13 @@ async function renderArticles(current) {
       api("POST", `/api/subscriptions/${feedId}/read`, current.kind === "feed" && newest.has(feedId) ? { throughId: newest.get(feedId) } : {}))));
     if (done) await refresh();
   };
-  activeView = { markAllRead, loadMore: async () => { if (cursor) await loadPage(); } };
+  activeView = { markAllRead, loadMore: async () => { if (cursor) await loadPage(); }, dispose: () => observers.forEach((o) => o.disconnect()) };
 
   const tools = el("div", { className: "tools" });
+  tools.append(el("label", {}, el("input", {
+    type: "checkbox", checked: state.expanded,
+    on: { change: (e) => { state.expanded = e.target.checked; localStorage.setItem("expanded", state.expanded ? "1" : "0"); render(); } },
+  }), " Expanded"));
   if (current.kind !== "starred") {
     tools.append(
       el("label", {}, el("input", {
@@ -414,7 +465,9 @@ async function renderArticles(current) {
   const header = el("header", { className: "view-header" }, el("h1", {}, heading), tools);
   const health = sub ? healthNotice(sub) : null;
   const notice = health ? el("p", { className: sub.status === "pending" ? "notice pending" : "notice", role: "status" }, health) : null;
-  view.replaceChildren(...[header, notice, list, more].filter(Boolean));
+  // The space after the last article lets it be scrolled past, and so marked read.
+  const spacer = state.expanded ? el("div", { className: "end-spacer" }, "End of the list.") : null;
+  view.replaceChildren(...[header, notice, list, more, spacer].filter(Boolean));
   await loadPage();
 }
 
@@ -557,6 +610,7 @@ async function render() {
   // one may write to the page.
   const seq = ++renderSeq;
   renderSidebar();
+  activeView?.dispose();
   activeView = null;
   const current = route();
   if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
@@ -599,8 +653,10 @@ async function moveSelection(step, open) {
   const target = items[to];
   if (!target) return;
   if (open) {
-    if (from >= 0 && from !== to) controls.get(items[from]).details.open = false;
+    // In the expanded view everything stays open and moving to an article reads it.
+    if (!state.expanded && from >= 0 && from !== to) controls.get(items[from]).details.open = false;
     controls.get(target).details.open = true;
+    if (state.expanded) controls.get(target).markRead();
   }
   // An opened article is read from its top, so it goes to the top of the
   // window; "nearest" would leave most of it below the bottom edge.
