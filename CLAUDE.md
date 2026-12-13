@@ -20,10 +20,20 @@ This is an RSS Reader application built on Cloudflare Workers. It includes:
 - `backend/src/scheduler.js` - cron tick: claims due feeds and enqueues them; daily maintenance
 - `backend/src/consumer.js`, `fetcher.js`, `parser.js` - queue consumer, per-feed fetch, feed parsing
 - `backend/src/auth.js`, `quota.js`, `subscriptions.js`, `admin.js`, `api.js` - auth, quotas and API
+- `backend/src/articles.js` - timeline, article bodies, read and starred state
+- `backend/public/` - frontend (vanilla JS), served as static assets by the same Worker
 - `backend/test/` - unit tests (`npm run test:backend`; also run by `npm test`)
+- `backend/e2e/smoke.mjs` - browser test of the whole stack, including a hostile feed
+  (`npm run test:backend:e2e`; not run in CI)
 
-`fast-xml-parser` is the one runtime dependency, used by the backend only. Run it locally with
-`npm run dev:backend`; set `DEV_USER_EMAIL` and `ADMIN_EMAIL` in `backend/.dev.vars` to skip Access.
+Article HTML is untrusted. The API returns it unmodified and the frontend sanitizes it in
+`backend/public/js/sanitize.js` (DOMPurify). That module is the only place a string may become
+markup; everything else uses `textContent`. `backend/public/_headers` adds a Content-Security-Policy
+with Trusted Types as a second layer. Do not add `innerHTML` or sanitize in the backend.
+
+Runtime dependencies: `fast-xml-parser` (Worker) and `dompurify` (browser, vendored into
+`backend/public/js/vendor/` by `npm run vendor`). Run locally with `npm run dev:backend`; set
+`DEV_USER_EMAIL` in `backend/.dev.vars` to skip Access.
 
 ## Development Commands
 

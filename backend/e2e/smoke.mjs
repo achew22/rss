@@ -1,0 +1,202 @@
+#!/usr/bin/env node
+// End-to-end check of the new backend and frontend in a real browser.
+// Starts a feed server (including a hostile feed), runs the Worker locally,
+// and drives the UI. Run from the repo root: npm run test:backend:e2e
+import { spawn, execFileSync } from "node:child_process";
+import http from "node:http";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { chromium } from "playwright";
+
+const FEED_PORT = 3077;
+const APP_PORT = 8797;
+const APP = `http://localhost:${APP_PORT}`;
+const SHOTS = process.env.SMOKE_SCREENSHOT_DIR;
+const state = mkdtempSync(path.join(tmpdir(), "rss-smoke-"));
+const wrangler = ["wrangler", "--config", "backend/wrangler.toml"];
+
+const hostileBody = [
+  "<p>Safe <strong>paragraph</strong> with a <a href='/relative/link'>relative link</a>.</p>",
+  "<script>window.__pwned = 'script'</script>",
+  "<img src='/pixel.png' onerror=\"window.__pwned = 'onerror'\">",
+  "<a href='javascript:window.__pwned=`href`' id='js-link'>js link</a>",
+  "<iframe src='https://example.com/'></iframe>",
+  "<form action='https://evil.example/'><input name='q'><button>go</button></form>",
+  "<p style='position:fixed;inset:0;background:red' class='overlay'>styled</p>",
+  "<svg><script>window.__pwned = 'svg'</script></svg>",
+].join("");
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const feedXml = (title, items) => `<?xml version="1.0"?><rss version="2.0"><channel><title>${esc(title)}</title><link>http://localhost:${FEED_PORT}/</link>
+${items.map((i) => `<item><title>${esc(i.title)}</title><link>http://localhost:${FEED_PORT}/posts/${i.slug}</link><guid>${i.slug}</guid><pubDate>${new Date(i.at).toUTCString()}</pubDate><description>${esc(i.body)}</description></item>`).join("")}
+</channel></rss>`;
+const now = Date.now();
+const feeds = {
+  "/news.xml": feedXml("Plain News", [
+    { title: "First post", slug: "first", at: now - 3600e3, body: "<p>Hello from the first post.</p>" },
+    { title: "Second post", slug: "second", at: now - 60e3, body: "<p>Hello from the second post.</p>" },
+  ]),
+  "/hostile.xml": feedXml("Hostile <b>Feed</b>", [
+    { title: "<img src=x onerror=\"window.__pwned='title'\">Attack", slug: "attack", at: now - 30e3, body: hostileBody },
+  ]),
+};
+
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+const failures = [];
+const check = (name, ok, detail = "") => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok || !detail ? "" : `  (${detail})`}`);
+  if (!ok) failures.push(name);
+};
+
+const feedServer = http.createServer((req, res) => {
+  if (req.url === "/pixel.png") return res.writeHead(200, { "Content-Type": "image/png" }).end(PIXEL);
+  const body = feeds[req.url];
+  res.writeHead(body ? 200 : 404, { "Content-Type": "application/rss+xml" }).end(body ?? "");
+}).listen(FEED_PORT);
+
+execFileSync("npx", [...wrangler, "d1", "migrations", "apply", "rss", "--local", "--persist-to", state], { stdio: "ignore", env: { ...process.env, CI: "1" } });
+const worker = spawn("npx", [...wrangler, "dev", "--port", String(APP_PORT), "--persist-to", state,
+  "--var", "DEV_USER_EMAIL:owner@example.com", "--var", "ALLOW_PRIVATE_HOSTS:true"], { stdio: "ignore", detached: true });
+
+async function waitFor(fn, what, ms = 30000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try { if (await fn()) return; } catch { /* not ready */ }
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+let browser;
+try {
+  await waitFor(async () => (await fetch(`${APP}/api/me`)).ok, "the worker");
+  // CHROMIUM_PATH selects a browser other than the one Playwright downloads.
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: SHOTS ? 2 : 1 });
+  const problems = [];
+  page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+  // Chrome reports the hostile feed's inline handlers to the console when the
+  // sanitizer parses them in its inert document. That report is the policy
+  // working, not a handler running, so it is not counted as a problem.
+  const expectedNoise = /inline event handler violates/;
+  page.on("console", (m) => { if (m.type() === "error" && !expectedNoise.test(m.text())) problems.push(`console: ${m.text()}`); });
+  page.on("dialog", (d) => d.accept());
+  const requests = [];
+  page.on("request", (r) => requests.push(r.url()));
+  const shot = async (name) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, `${name}.png`) }); } };
+
+  const res = await page.goto(APP);
+  check("serves a Content-Security-Policy with Trusted Types", /require-trusted-types-for 'script'/.test(res.headers()["content-security-policy"] ?? ""));
+  await page.getByText("Add a feed to get started.").waitFor();
+  check("first login is the admin", (await page.locator("#account").textContent()).startsWith("owner@example.com"));
+
+  // Subscribe to both feeds through the UI.
+  for (const feed of ["news.xml", "hostile.xml"]) {
+    await page.getByLabel("Add a feed").fill(`http://localhost:${FEED_PORT}/${feed}`);
+    await page.getByRole("button", { name: "Subscribe", exact: true }).click();
+    await waitFor(async () => (await page.locator("#feed-url").inputValue()) === "", "the subscribe form to clear");
+  }
+  // The queue consumer fetches them; reload until articles are in.
+  await waitFor(async () => {
+    await page.goto(`${APP}/#/all`);
+    await page.reload();
+    await page.locator(".view-header").waitFor();
+    return (await page.locator(".item").count()) === 3;
+  }, "fetched articles");
+  check("timeline lists articles from both feeds, newest first",
+    JSON.stringify(await page.locator(".item .title").allTextContents()) === JSON.stringify(["Attack", "Second post", "First post"]),
+    JSON.stringify(await page.locator(".item .title").allTextContents()));
+  check("feed titles are shown as text, not markup", await page.getByRole("link", { name: /Hostile Feed/ }).count() === 1 && await page.locator("nav b").count() === 0);
+  check("sidebar shows unread counts", (await page.locator("nav a", { hasText: "All articles" }).locator(".count").textContent()) === "3");
+  check("no stray text is rendered between the header and the list", (await page.locator("#view").evaluate((v) => [...v.childNodes].filter((n) => n.nodeType === 3).length)) === 0);
+  check("the subscribe form fits inside the sidebar", await page.evaluate(() => document.querySelector(".sidebar").scrollWidth <= document.querySelector(".sidebar").clientWidth));
+  await shot("1-timeline");
+
+  // Open the hostile article.
+  const hostile = page.locator(".item").first();
+  await hostile.locator("summary").click();
+  await hostile.locator(".content p").first().waitFor();
+  await page.waitForTimeout(500); // give any injected handler time to fire
+  const content = hostile.locator(".content");
+  check("no injected script ran", (await page.evaluate(() => window.__pwned)) === undefined, String(await page.evaluate(() => window.__pwned)));
+  check("script, iframe, form, svg and style are removed",
+    (await content.locator("script, iframe, form, input, button, svg, style, [style], [class], [id], [onerror]").count()) === 0,
+    await content.innerHTML());
+  check("javascript: link loses its href", (await content.getByText("js link").getAttribute("href")) === null);
+  check("safe markup is kept", (await content.locator("strong").textContent()) === "paragraph");
+  const rel = content.getByRole("link", { name: "relative link" });
+  check("relative links resolve against the article and open safely",
+    (await rel.getAttribute("href")) === `http://localhost:${FEED_PORT}/relative/link` && (await rel.getAttribute("target")) === "_blank" && (await rel.getAttribute("rel")) === "noopener noreferrer");
+  check("images load lazily without a referrer", (await content.locator("img").getAttribute("referrerpolicy")) === "no-referrer" && (await content.locator("img").getAttribute("loading")) === "lazy");
+  check("no request went to the form or iframe targets", !requests.some((u) => u.includes("evil.example") || u.startsWith("https://example.com")));
+  await waitFor(async () => !(await hostile.getAttribute("class")).includes("unread"), "the article to be marked read");
+  check("opening an article marks it read", (await page.locator("nav a", { hasText: "All articles" }).locator(".count").textContent()) === "2");
+  await shot("2-hostile-article-sanitized");
+
+  // Star, then check the Starred view.
+  await hostile.getByRole("button", { name: /Star/ }).click();
+  await hostile.getByRole("button", { name: "★ Starred" }).waitFor();
+  await page.getByRole("link", { name: "Starred" }).click();
+  await page.getByRole("heading", { name: "Starred" }).waitFor();
+  await waitFor(async () => (await page.locator(".item").count()) === 1, "the starred list");
+  check("starred view lists the starred article", true);
+
+  // Unread-only filter and mark all read in a feed.
+  await page.getByRole("link", { name: /Plain News/ }).click();
+  await page.getByRole("heading", { name: "Plain News" }).waitFor();
+  await waitFor(async () => (await page.locator(".item").count()) === 2, "the feed's articles");
+  await page.getByRole("button", { name: "Mark all read" }).click();
+  await waitFor(async () => (await page.locator(".item.unread").count()) === 0 && (await page.locator("nav a", { hasText: "Plain News" }).locator(".count").count()) === 0, "mark all read");
+  check("mark all read clears the feed's unread count", true);
+  await page.getByLabel("Unread only").check();
+  await page.getByText("Nothing unread.").waitFor();
+  check("unread-only filter hides read articles", true);
+  await page.getByLabel("Unread only").uncheck();
+
+  // Manual refresh inside the cooldown is refused with a message.
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await page.getByText(/Fetched recently/).waitFor();
+  check("refresh inside the cooldown is refused", true);
+
+  // Invite a user.
+  await page.getByRole("link", { name: "People" }).click();
+  await page.getByLabel("Invite by email").fill("friend@example.com");
+  await page.getByRole("button", { name: "Invite" }).click();
+  await page.getByRole("cell", { name: "friend@example.com" }).waitFor();
+  check("admin can invite a user", (await page.getByRole("row", { name: /friend@example.com/ }).textContent()).includes("Invited"));
+  await shot("3-people");
+
+  // Unsubscribe.
+  await page.getByRole("link", { name: /Plain News/ }).click();
+  await page.getByRole("button", { name: "Unsubscribe" }).click();
+  await waitFor(async () => (await page.locator("nav a", { hasText: "Plain News" }).count()) === 0, "unsubscribe");
+  check("unsubscribe removes the feed", true);
+
+  check("no page errors", problems.length === 0, problems.join(" | "));
+
+  // The sanitizer must hold on its own: repeat the hostile article with the
+  // Content-Security-Policy switched off.
+  const bare = await browser.newContext({ bypassCSP: true });
+  const page2 = await bare.newPage();
+  const errors2 = [];
+  page2.on("pageerror", (e) => errors2.push(e.message));
+  await page2.goto(`${APP}/#/starred`);
+  await page2.locator(".item summary").first().click();
+  await page2.locator(".item .content p").first().waitFor();
+  await page2.waitForTimeout(500);
+  check("without the CSP, the sanitizer alone stops every injected script",
+    (await page2.evaluate(() => window.__pwned)) === undefined && errors2.length === 0
+      && (await page2.locator(".content").locator("script, iframe, form, svg, [onerror], [style]").count()) === 0,
+    `${await page2.evaluate(() => window.__pwned)} ${errors2.join(" | ")}`);
+  await bare.close();
+} catch (err) {
+  check(`run completed (${err.message})`, false);
+} finally {
+  await browser?.close();
+  try { process.kill(-worker.pid); } catch { /* already gone */ }
+  feedServer.close();
+  rmSync(state, { recursive: true, force: true });
+}
+console.log(failures.length ? `\n${failures.length} check(s) failed` : "\nAll checks passed");
+process.exit(failures.length ? 1 : 0);

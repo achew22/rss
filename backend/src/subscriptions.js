@@ -1,3 +1,4 @@
+import { unreadCounts } from "./articles.js";
 import { DEFAULT_INTERVAL_S } from "./fetcher.js";
 import { consumeRateLimit, maxSubscriptions, REFRESH_COOLDOWN_S } from "./quota.js";
 import { claimAndEnqueue } from "./scheduler.js";
@@ -17,7 +18,8 @@ export async function listSubscriptions(env, user) {
     `SELECT ${SUBSCRIPTION_COLUMNS} FROM subscriptions s JOIN feeds f ON f.id = s.feed_id
       WHERE s.user_id = ? ORDER BY title COLLATE NOCASE`,
   ).bind(user.id).all();
-  return results.map((r) => ({ ...r, disabled: Boolean(r.disabled) }));
+  const unread = await unreadCounts(env, user);
+  return results.map((r) => ({ ...r, disabled: Boolean(r.disabled), unread: unread.get(r.feedId) ?? 0 }));
 }
 
 async function getSubscription(env, user, feedId) {

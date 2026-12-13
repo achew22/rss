@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSS Reader</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/css/style.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <p class="brand">RSS Reader</p>
+    <nav id="nav" aria-label="Feeds"></nav>
+    <form id="add-feed" class="add-feed">
+      <label for="feed-url">Add a feed</label>
+      <input id="feed-url" name="url" type="text" inputmode="url" placeholder="https://example.com/feed.xml" required autocomplete="off">
+      <button type="submit">Subscribe</button>
+    </form>
+    <p id="account" class="account"></p>
+  </aside>
+  <main>
+    <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+    <div id="view"></div>
+  </main>
+</body>
+</html>

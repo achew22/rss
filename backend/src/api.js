@@ -1,3 +1,4 @@
+import { getArticle, listArticles, markFeedRead, setArticleState } from "./articles.js";
 import { inviteUser, listUsers, updateUser } from "./admin.js";
 import { authenticateEmail, resolveUser } from "./auth.js";
 import { quotaUsage } from "./quota.js";
@@ -5,7 +6,10 @@ import { listSubscriptions, requestRefresh, subscribe, unsubscribe } from "./sub
 import { HttpError } from "./util.js";
 
 const json = (data, status = 200, headers = {}) =>
-  new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", ...headers },
+  });
 
 async function readJson(request) {
   if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
@@ -54,10 +58,29 @@ async function route(request, env, deps) {
       await unsubscribe(env, user, id(seg[2]));
       return new Response(null, { status: 204 });
     }
+    if (seg.length === 4 && seg[3] === "read" && method === "POST") {
+      // The body is optional: without throughId the whole feed is marked read.
+      const body = request.headers.get("Content-Type") ? await readJson(request) : {};
+      return json(await markFeedRead(env, user, id(seg[2]), body.throughId));
+    }
     if (seg.length === 4 && seg[3] === "refresh" && method === "POST") {
       const result = await requestRefresh(env, user, id(seg[2]));
       return json(result, result.queued ? 202 : 200);
     }
+  }
+
+  if (seg[1] === "articles") {
+    if (seg.length === 2 && method === "GET") {
+      const q = new URL(request.url).searchParams;
+      return json(await listArticles(env, user, {
+        feedId: q.has("feed") ? id(q.get("feed")) : null,
+        unreadOnly: q.get("unread") === "1",
+        starred: q.get("starred") === "1",
+        cursor: q.get("cursor"),
+      }));
+    }
+    if (seg.length === 3 && method === "GET") return json(await getArticle(env, user, id(seg[2])));
+    if (seg.length === 3 && method === "PATCH") return json(await setArticleState(env, user, id(seg[2]), await readJson(request)));
   }
 
   if (seg[1] === "admin" && seg[2] === "users") {
