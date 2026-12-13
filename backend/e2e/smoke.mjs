@@ -221,9 +221,9 @@ try {
   await page.locator("#account").click();
   await page.getByRole("heading", { name: "Profile" }).waitFor();
   check("the profile page shows the account", (await page.getByRole("row", { name: /Email/ }).textContent()).includes("owner@example.com"));
-  check("/profile/me redirects to the address with the user's email", new URL(page.url()).pathname === "/profile/owner%40example.com", page.url());
+  check("/profile/me redirects to the address with the user's email", new URL(page.url()).pathname === "/profile/owner@example.com", page.url());
   check("the profile page keeps the Content-Security-Policy", /require-trusted-types-for/.test((await (await page.request.get(page.url())).headers())["content-security-policy"] ?? ""));
-  await page.goto(`${APP}/profile/friend%40example.com`);
+  await page.goto(`${APP}/profile/friend@example.com`);
   await page.getByRole("row", { name: /Status/ }).waitFor();
   check("an admin can open another person's profile", (await page.getByRole("row", { name: /Email/ }).textContent()).includes("friend@example.com"));
   await page.goto(`${APP}/profile/nobody%40example.com`);

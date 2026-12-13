@@ -642,7 +642,7 @@ async function renderAdmin(isLatest) {
   if (!data || !isLatest()) return;
   const rows = data.users.map((u) =>
     el("tr", {},
-      el("td", {}, el("a", { href: `/profile/${encodeURIComponent(u.email)}` }, u.email)),
+      el("td", {}, el("a", { href: `/profile/${encodeURIComponent(u.email).replaceAll("%40", "@")}` }, u.email)),
       el("td", {}, u.role),
       el("td", {}, u.disabled ? "Disabled" : u.pendingApproval ? "Waiting for approval" : u.firstLoginAt ? "Active" : "Invited"),
       el("td", {}, String(u.subscriptions)),

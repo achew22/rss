@@ -9,7 +9,8 @@ import { enqueueDueFeeds, runMaintenance } from "./scheduler.js";
 async function profileRedirect(request, env) {
   let location = "/"; // signed out: the front page offers the sign-in
   try {
-    location = `/profile/${encodeURIComponent(await authenticateEmail(request, env))}`;
+    // "@" is allowed as it is in a path, so it is not percent-encoded.
+    location = `/profile/${encodeURIComponent(await authenticateEmail(request, env)).replaceAll("%40", "@")}`;
   } catch (err) {
     if (!(err instanceof HttpError)) throw err;
   }
