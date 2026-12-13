@@ -14,7 +14,7 @@ This is an RSS Reader application built on Cloudflare Workers. It includes:
 ## New Backend (`backend/`)
 
 `backend/` is a separate Worker that will replace the KV-based app in `src/`. It is multi-user
-(Cloudflare Access login, invite-only), stores data in D1, and fetches feeds through a Queue:
+(Cloudflare Access login; anyone can sign up, but an account has a feed limit of 0 until an admin approves it), stores data in D1, and fetches feeds through a Queue:
 
 - `backend/migrations/` - D1 schema
 - `backend/src/scheduler.js` - cron tick: claims due feeds and enqueues them; daily maintenance

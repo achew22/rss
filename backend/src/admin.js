@@ -2,11 +2,12 @@ import { HttpError, nowSeconds } from "./util.js";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USER_COLUMNS = `
+  (u.role = 'member' AND u.invited_by IS NULL AND u.max_subscriptions = 0) AS pendingApproval,
   u.id, u.email, u.role, u.max_subscriptions AS maxSubscriptions, u.created_at AS invitedAt,
   u.first_login_at AS firstLoginAt, u.disabled_at IS NOT NULL AS disabled,
   (SELECT COUNT(*) FROM subscriptions s WHERE s.user_id = u.id) AS subscriptions`;
 
-const shape = (row) => ({ ...row, disabled: Boolean(row.disabled) });
+const shape = (row) => ({ ...row, disabled: Boolean(row.disabled), pendingApproval: Boolean(row.pendingApproval) });
 
 function parseMaxSubscriptions(value) {
   if (value === null) return null;
@@ -17,7 +18,7 @@ function parseMaxSubscriptions(value) {
 }
 
 export async function listUsers(env) {
-  const { results } = await env.DB.prepare(`SELECT ${USER_COLUMNS} FROM users u ORDER BY u.id`).all();
+  const { results } = await env.DB.prepare(`SELECT ${USER_COLUMNS} FROM users u ORDER BY pendingApproval DESC, u.id`).all();
   return results.map(shape);
 }
 

@@ -173,7 +173,12 @@ function renderSidebar() {
       el("ul", {}, ...subs.map(feedLink)));
     items.push(el("li", { className: "folder" }, details));
   }
-  if (state.me.role === "admin") items.push(el("li", {}, link("#/admin", "People", 0, current.kind === "admin")));
+  if (state.me.role === "admin") {
+    const waiting = state.me.pendingUsers;
+    items.push(el("li", {}, el("a", { href: "#/admin", "aria-current": current.kind === "admin" ? "page" : null },
+      el("span", { className: "label" }, "People"),
+      waiting ? el("span", { className: "count", "aria-label": `${waiting} waiting for approval` }, String(waiting)) : null)));
+  }
   document.getElementById("nav").replaceChildren(el("ul", {}, ...items.filter(Boolean)));
 
   const q = state.me.quota.subscriptions;
@@ -405,6 +410,7 @@ async function renderArticles(current) {
 
 function emptyMessage(current, sub) {
   if (current.kind === "starred") return "No starred articles yet.";
+  if (state.me.pendingApproval) return "Your account is waiting for approval. You can add feeds once an admin approves it.";
   if (!state.subscriptions.length) return "Add a feed to get started.";
   // A feed that has never been fetched has no articles; "Nothing unread" would be misleading.
   if (sub && !sub.lastSuccessAt) return sub.status === "pending" ? "No articles yet: waiting for the first fetch." : "No articles: this feed has never been fetched successfully.";
@@ -446,10 +452,20 @@ async function renderAdmin(isLatest) {
     el("tr", {},
       el("td", {}, u.email),
       el("td", {}, u.role),
-      el("td", {}, u.disabled ? "Disabled" : u.firstLoginAt ? "Active" : "Invited"),
+      el("td", {}, u.disabled ? "Disabled" : u.pendingApproval ? "Waiting for approval" : u.firstLoginAt ? "Active" : "Invited"),
       el("td", {}, String(u.subscriptions)),
       el("td", {}, quotaForm(u)),
-      el("td", {}, u.id === state.me.id ? null : el("button", {
+      el("td", { className: "row-actions" }, u.id === state.me.id ? null : u.pendingApproval && !u.disabled ? el("button", {
+        type: "submit",
+        on: {
+          // Approving gives the default feed limit; the limit field sets another.
+          click: async () => {
+            if (!(await attempt(() => api("PATCH", `/api/admin/users/${u.id}`, { maxSubscriptions: null })))) return;
+            showStatus(`Approved ${u.email}.`);
+            await refresh();
+          },
+        },
+      }, "Approve") : null, u.id === state.me.id ? null : el("button", {
         type: "button",
         on: { click: async () => { if (await attempt(() => api("PATCH", `/api/admin/users/${u.id}`, { disabled: !u.disabled }))) render(); } },
       }, u.disabled ? "Enable" : "Disable"))));

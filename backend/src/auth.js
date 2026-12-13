@@ -83,7 +83,8 @@ export async function authenticateEmail(request, env, deps = {}) {
 
 /**
  * Maps an authenticated email to a user row. Access proves who the caller
- * is; the users table decides whether they were invited.
+ * is. Anyone Access admits gets an account, but an account nobody invited
+ * starts with a feed limit of 0 and can do nothing until an admin raises it.
  *
  * The admin is bootstrapped one of two ways. If ADMIN_EMAIL is set, only
  * that address becomes admin. Otherwise the first person to log in while
@@ -106,12 +107,31 @@ export async function resolveUser(env, email, now = nowSeconds()) {
        RETURNING *`,
     ).bind(email, now, now).first();
   }
-  if (!user) throw new HttpError(403, "not_invited", "This account has not been invited");
+  if (!user) user = await signUp(env, email, now);
   if (user.disabled_at) throw new HttpError(403, "account_disabled", "This account is disabled");
   if (!user.first_login_at) {
     await env.DB.prepare("UPDATE users SET first_login_at = ? WHERE id = ?").bind(now, user.id).run();
     user.first_login_at = now;
   }
+  return user;
+}
+
+/** Accounts waiting for approval at once. Past this, new sign-ups are refused. */
+export const MAX_PENDING_SIGNUPS = 200;
+
+/** SQL condition for an account that signed itself up and has not been approved. */
+export const PENDING = "role = 'member' AND invited_by IS NULL AND max_subscriptions = 0";
+
+async function signUp(env, email, now) {
+  // The cap bounds how many rows strangers can add to the users table.
+  const user = await env.DB.prepare(
+    `INSERT INTO users (email, role, max_subscriptions, created_at, first_login_at)
+     SELECT ?1, 'member', 0, ?2, ?2
+      WHERE (SELECT COUNT(*) FROM users WHERE ${PENDING} AND disabled_at IS NULL) < ${MAX_PENDING_SIGNUPS}
+     ON CONFLICT (email) DO UPDATE SET email = email
+     RETURNING *`,
+  ).bind(email, now).first();
+  if (!user) throw new HttpError(403, "signups_closed", "Too many accounts are waiting for approval. Try again later.");
   return user;
 }
 

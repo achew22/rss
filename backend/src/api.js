@@ -1,6 +1,6 @@
 import { getArticle, listArticles, markFeedRead, setArticleState } from "./articles.js";
 import { inviteUser, listUsers, updateUser } from "./admin.js";
-import { authenticateEmail, resolveUser } from "./auth.js";
+import { authenticateEmail, PENDING, resolveUser } from "./auth.js";
 import { exportOpml, importOpml, MAX_OPML_BYTES } from "./opml.js";
 import { quotaUsage } from "./quota.js";
 import { listSubscriptions, requestRefresh, subscribe, unsubscribe, updateSubscription } from "./subscriptions.js";
@@ -56,7 +56,12 @@ async function route(request, env, deps) {
   const seg = pathname.split("/").filter(Boolean); // ["api", ...]
 
   if (seg[1] === "me" && seg.length === 2 && method === "GET") {
-    return json({ id: user.id, email: user.email, role: user.role, quota: await quotaUsage(env, user) });
+    const me = { id: user.id, email: user.email, role: user.role, quota: await quotaUsage(env, user) };
+    me.pendingApproval = user.role === "member" && user.invited_by == null && user.max_subscriptions === 0;
+    if (user.role === "admin") {
+      me.pendingUsers = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE ${PENDING} AND disabled_at IS NULL`).first()).n;
+    }
+    return json(me);
   }
 
   if (seg[1] === "subscriptions") {

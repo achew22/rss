@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { _resetJwksCacheForTests, authenticateEmail, resolveUser, verifyAccessJwt } from "../src/auth.js";
+import { _resetJwksCacheForTests, authenticateEmail, MAX_PENDING_SIGNUPS, resolveUser, verifyAccessJwt } from "../src/auth.js";
 import { makeUser, NOW } from "./helpers.js";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -94,29 +94,35 @@ describe("resolveUser", () => {
     expect((await resolveUser(e, "owner@example.com", NOW + 1)).id).toBe(user.id);
   });
 
-  it("without ADMIN_EMAIL, makes the first login the admin and refuses later strangers", async () => {
+  it("without ADMIN_EMAIL, makes the first login the admin and later strangers zero-limit members", async () => {
     const open = { ...env, ADMIN_EMAIL: "" };
     expect(await resolveUser(open, "first@example.com", NOW)).toMatchObject({ role: "admin", first_login_at: NOW });
-    await expect(resolveUser(open, "second@example.com", NOW)).rejects.toMatchObject({ code: "not_invited" });
+    expect(await resolveUser(open, "second@example.com", NOW)).toMatchObject({ role: "member", max_subscriptions: 0, invited_by: null });
     expect((await resolveUser(open, "first@example.com", NOW + 1)).role).toBe("admin");
   });
 
   it("gives admin to only one of several simultaneous first logins", async () => {
     const open = { ...env, ADMIN_EMAIL: "" };
     const results = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => resolveUser(open, `u${i}@example.com`, NOW)));
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+    expect(results.filter((r) => r.status === "fulfilled" && r.value.role === "admin")).toHaveLength(1);
+    const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").first();
     expect(n).toBe(1);
   });
 
   it("with ADMIN_EMAIL set, does not make a different first login the admin", async () => {
-    await expect(resolveUser(e, "stranger@example.com", NOW)).rejects.toMatchObject({ code: "not_invited" });
+    expect(await resolveUser(e, "stranger@example.com", NOW)).toMatchObject({ role: "member", max_subscriptions: 0 });
   });
 
-  it("admits invited users, records first login, and refuses everyone else", async () => {
+  it("refuses new sign-ups while too many accounts wait for approval", async () => {
+    const stmt = env.DB.prepare("INSERT INTO users (email, role, max_subscriptions, created_at) VALUES (?, 'member', 0, ?)");
+    await env.DB.batch(Array.from({ length: MAX_PENDING_SIGNUPS }, (_, i) => stmt.bind(`p${i}@example.com`, NOW)));
+    await expect(resolveUser(e, "late@example.com", NOW)).rejects.toMatchObject({ status: 403, code: "signups_closed" });
+    expect((await resolveUser(e, "p3@example.com", NOW)).email).toBe("p3@example.com"); // existing accounts still get in
+  });
+
+  it("admits invited users with their limit, records first login, and refuses disabled accounts", async () => {
     const invited = await makeUser("friend@example.com");
     expect(await resolveUser(e, "friend@example.com", NOW + 5)).toMatchObject({ id: invited.id, role: "member", first_login_at: NOW + 5 });
-    await expect(resolveUser(e, "stranger@example.com", NOW)).rejects.toMatchObject({ status: 403, code: "not_invited" });
     await makeUser("gone@example.com", { disabled_at: NOW });
     await expect(resolveUser(e, "gone@example.com", NOW)).rejects.toMatchObject({ status: 403, code: "account_disabled" });
   });

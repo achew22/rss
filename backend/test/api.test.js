@@ -21,9 +21,27 @@ function client(email, overrides = {}) {
 }
 
 describe("access control", () => {
-  it("refuses people who were not invited and admits them once invited", async () => {
+  it("gives a stranger an account that can do nothing until an admin approves it", async () => {
+    const owner = client("owner@example.com");
+    await owner.get("/api/me");
+    const stranger = client("stranger@example.com");
+    expect((await stranger.get("/api/me")).body).toMatchObject({ role: "member", pendingApproval: true, quota: { subscriptions: { limit: 0 } } });
+    expect((await stranger.post("/api/subscriptions", { url: "https://example.com/feed.xml" })).status).toBe(403);
+    expect(stranger.queue.sent).toEqual([]);
+    expect((await stranger.get("/api/admin/users")).status).toBe(403);
+
+    expect((await owner.get("/api/me")).body.pendingUsers).toBe(1);
+    const { body } = await owner.get("/api/admin/users");
+    const row = body.users.find((u) => u.email === "stranger@example.com");
+    expect(row).toMatchObject({ pendingApproval: true, maxSubscriptions: 0 });
+    expect((await owner.patch(`/api/admin/users/${row.id}`, { maxSubscriptions: null })).body).toMatchObject({ pendingApproval: false });
+    expect((await owner.get("/api/me")).body.pendingUsers).toBe(0);
+    expect((await stranger.get("/api/me")).body).toMatchObject({ pendingApproval: false });
+    expect((await stranger.post("/api/subscriptions", { url: "https://example.com/feed.xml" })).status).toBe(201);
+  });
+
+  it("admits invited people with the limit the admin chose", async () => {
     const stranger = client("friend@example.com");
-    expect((await stranger.get("/api/me")).status).toBe(403);
 
     const owner = client("owner@example.com");
     const invite = await owner.post("/api/admin/users", { email: " Friend@Example.com ", maxSubscriptions: 5 });
