@@ -68,7 +68,7 @@ function route() {
       return { kind: "all" };
     }
   }
-  if (kind === "starred" || kind === "admin" || kind === "broken") return { kind };
+  if (kind === "starred" || kind === "admin" || kind === "broken" || kind === "profile") return { kind };
   return { kind: "all" };
 }
 
@@ -182,7 +182,10 @@ function renderSidebar() {
   document.getElementById("nav").replaceChildren(el("ul", {}, ...items.filter(Boolean)));
 
   const q = state.me.quota.subscriptions;
-  document.getElementById("account").textContent = `${state.me.email} · ${q.used} of ${q.limit} feeds`;
+  const account = document.getElementById("account");
+  account.textContent = `${state.me.email} · ${q.used} of ${q.limit} feeds`;
+  if (current.kind === "profile") account.setAttribute("aria-current", "page");
+  else account.removeAttribute("aria-current");
 }
 
 // ---- article list ----------------------------------------------------------
@@ -191,10 +194,16 @@ function renderSidebar() {
 const controls = new WeakMap();
 let activeView = null;
 
-function setCurrent(item, scroll = true) {
+// The article last opened from the keyboard. Its top is kept at the top of
+// the window, also after its content has loaded and changed the page height.
+let alignedItem = null;
+
+/** `scroll` is false, "nearest" (just bring it on screen) or "start" (put its top at the top of the window). */
+function setCurrent(item, scroll = "nearest") {
   view.querySelector(".item.current")?.classList.remove("current");
   item.classList.add("current");
-  if (scroll) item.scrollIntoView({ block: "nearest" });
+  alignedItem = scroll === "start" ? item : null;
+  if (scroll) item.scrollIntoView({ block: scroll });
 }
 
 function articleItem(article) {
@@ -245,6 +254,7 @@ function articleItem(article) {
         // The only place feed HTML enters the page: always through the sanitizer.
         body.replaceChildren(sanitizeArticleHtml(full.contentHtml, article.url));
         if (!body.hasChildNodes()) body.textContent = "This article has no content in the feed.";
+        if (alignedItem === item) item.scrollIntoView({ block: "start" });
         setRead(true);
       },
     },
@@ -417,6 +427,52 @@ function emptyMessage(current, sub) {
   return state.unreadOnly ? "Nothing unread." : "No articles yet. New feeds are fetched within a minute.";
 }
 
+// ---- profile ---------------------------------------------------------------
+
+async function importOpmlFile(e) {
+  const input = e.target;
+  const file = input.files[0];
+  if (!file) return;
+  const result = await attempt(async () => {
+    const res = await fetch("/api/opml", { method: "POST", headers: { "Content-Type": "text/x-opml" }, body: await file.text() });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(data?.message || `Import failed (${res.status})`);
+    return data;
+  });
+  input.value = "";
+  if (!result) return;
+  const parts = [`Imported ${result.imported} of ${result.found} feeds.`];
+  if (result.alreadySubscribed) parts.push(`${result.alreadySubscribed} already subscribed.`);
+  if (result.overLimit) parts.push(`${result.overLimit} skipped: your limit is ${result.limit} feeds.`);
+  if (result.invalidCount) parts.push(`${result.invalidCount} had an unusable address.`);
+  if (result.imported) parts.push("Articles appear within a few minutes.");
+  // Skipped feeds are a partial failure, so the message stays until dismissed by the next action.
+  showStatus(parts.join(" "), Boolean(result.overLimit || result.invalidCount));
+  await refresh();
+}
+
+function renderProfile() {
+  const me = state.me;
+  const q = me.quota;
+  const row = (label, value) => el("tr", {}, el("th", { scope: "row" }, label), el("td", {}, value));
+  const file = el("input", { id: "opml-file", type: "file", accept: ".opml,.xml,text/xml,text/x-opml,application/xml", on: { change: importOpmlFile } });
+  view.replaceChildren(
+    el("header", { className: "view-header" }, el("h1", {}, "Profile")),
+    me.pendingApproval ? el("p", { className: "notice" }, "Your account is waiting for approval. You can add feeds once an admin approves it.") : null,
+    el("table", { className: "profile" }, el("tbody", {},
+      row("Email", me.email),
+      row("Role", me.role === "admin" ? "Admin" : "Member"),
+      row("Feeds", `${q.subscriptions.used} of ${q.subscriptions.limit}`),
+      row("Feeds added this hour", `${q.subscribePerHour.used} of ${q.subscribePerHour.limit}`),
+      row("Manual refreshes this hour", `${q.refreshPerHour.used} of ${q.refreshPerHour.limit}`),
+      row("Imports this hour", `${q.importPerHour.used} of ${q.importPerHour.limit}`))),
+    el("section", { className: "opml" },
+      el("h2", {}, "Import and export"),
+      el("p", { className: "hint" }, "OPML is the file format feed readers use to exchange subscription lists. Importing adds the feeds in the file, with their categories; feeds you already have are skipped."),
+      el("p", {}, el("label", { htmlFor: "opml-file" }, "Import OPML"), " ", file),
+      el("p", {}, el("a", { href: "/api/opml", download: "subscriptions.opml" }, "Export OPML"))));
+}
+
 // ---- admin -----------------------------------------------------------------
 
 /** Per-person feed limit. An empty field means the default limit. */
@@ -505,6 +561,7 @@ async function render() {
   const current = route();
   if (current.kind === "admin") await renderAdmin(() => seq === renderSeq);
   else if (current.kind === "broken") await renderBroken();
+  else if (current.kind === "profile") renderProfile();
   else await renderArticles(current);
 }
 
@@ -545,7 +602,9 @@ async function moveSelection(step, open) {
     if (from >= 0 && from !== to) controls.get(items[from]).details.open = false;
     controls.get(target).details.open = true;
   }
-  setCurrent(target);
+  // An opened article is read from its top, so it goes to the top of the
+  // window; "nearest" would leave most of it below the bottom edge.
+  setCurrent(target, open ? "start" : "nearest");
 }
 
 function goToFeed(step) {
@@ -602,28 +661,6 @@ document.addEventListener("keydown", (e) => {
   if (!action) return;
   e.preventDefault();
   action();
-});
-
-document.getElementById("opml-file").addEventListener("change", async (e) => {
-  const input = e.target;
-  const file = input.files[0];
-  if (!file) return;
-  const result = await attempt(async () => {
-    const res = await fetch("/api/opml", { method: "POST", headers: { "Content-Type": "text/x-opml" }, body: await file.text() });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new ApiError(data?.message || `Import failed (${res.status})`);
-    return data;
-  });
-  input.value = "";
-  if (!result) return;
-  const parts = [`Imported ${result.imported} of ${result.found} feeds.`];
-  if (result.alreadySubscribed) parts.push(`${result.alreadySubscribed} already subscribed.`);
-  if (result.overLimit) parts.push(`${result.overLimit} skipped: your limit is ${result.limit} feeds.`);
-  if (result.invalidCount) parts.push(`${result.invalidCount} had an unusable address.`);
-  if (result.imported) parts.push("Articles appear within a few minutes.");
-  // Skipped feeds are a partial failure, so the message stays until dismissed by the next action.
-  showStatus(parts.join(" "), Boolean(result.overLimit || result.invalidCount));
-  await refresh();
 });
 
 window.addEventListener("hashchange", render);

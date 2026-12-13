@@ -17,13 +17,8 @@
       <input id="feed-url" name="url" type="text" inputmode="url" placeholder="https://example.com/feed.xml" required autocomplete="off">
       <button type="submit">Subscribe</button>
     </form>
-    <div class="opml">
-      <label for="opml-file">Import OPML</label>
-      <input id="opml-file" type="file" accept=".opml,.xml,text/xml,text/x-opml,application/xml">
-      <a href="/api/opml" download="subscriptions.opml">Export OPML</a>
-    </div>
     <button id="show-shortcuts" type="button" class="quiet">Keyboard shortcuts</button>
-    <p id="account" class="account"></p>
+    <p class="account"><a id="account" href="#/profile"></a></p>
   </aside>
   <main>
     <p id="status" class="status" role="status" aria-live="polite" hidden></p>

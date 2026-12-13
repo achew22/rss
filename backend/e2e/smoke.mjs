@@ -182,6 +182,10 @@ try {
   await shot("3-people");
 
   // OPML: export downloads the current subscriptions; importing a file adds feeds.
+  check("OPML controls are not in the sidebar", (await page.locator(".sidebar").getByText(/OPML/).count()) === 0);
+  await page.locator("#account").click();
+  await page.getByRole("heading", { name: "Profile" }).waitFor();
+  check("the profile page shows the account", (await page.getByRole("row", { name: /Email/ }).textContent()).includes("owner@example.com"));
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Export OPML" }).click()]);
   const exported = (await (await download.createReadStream()).toArray()).join("");
   check("OPML export downloads the subscriptions", download.suggestedFilename() === "subscriptions.opml"
@@ -234,6 +238,15 @@ try {
   check("j opens the first article", (await isCurrent(0)) && (await isOpen(0)));
   await page.keyboard.press("j");
   check("j again opens the next and closes the previous", (await isCurrent(1)) && (await isOpen(1)) && !(await isOpen(0)));
+  // In a short window, the opened article's top must be brought to the top edge.
+  await page.setViewportSize({ width: 1200, height: 260 });
+  await page.keyboard.press("j");
+  await page.locator(".item").nth(2).locator(".content").getByText(/./).first().waitFor();
+  const top = await page.locator(".item").nth(2).evaluate((n) => n.getBoundingClientRect().top);
+  const canScroll = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  check("j scrolls the opened article to the top of the window", (top >= 0 && top < 20) || canScroll < 1, `top=${top} canScroll=${canScroll}`);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.keyboard.press("k");
   await page.keyboard.press("k");
   check("k goes back", (await isCurrent(0)) && (await isOpen(0)) && !(await isOpen(1)));
   await page.keyboard.press("n");

@@ -93,9 +93,14 @@ button.danger { color: var(--danger); }
 .add-feed { display: grid; gap: 0.4rem; }
 .add-feed input, .add-feed button { width: 100%; min-width: 0; }
 .add-feed label, .invite label { font-size: 0.85rem; color: var(--muted); }
-.opml { display: grid; gap: 0.4rem; font-size: 0.85rem; }
-.opml label { color: var(--muted); }
-.opml input { width: 100%; min-width: 0; font: inherit; font-size: 0.8rem; }
+.opml { margin-top: 2rem; }
+.opml h2 { font-size: 1.1rem; }
+.opml input { font: inherit; font-size: 0.9rem; }
+table.profile { width: auto; }
+table.profile th { color: var(--muted); font-weight: 500; padding-right: 2rem; }
+.account a { color: inherit; }
+.account a[aria-current="page"] { color: var(--text); font-weight: 600; }
+.item { scroll-margin-top: 0.5rem; }
 .account { font-size: 0.8rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 
 /* Main */
