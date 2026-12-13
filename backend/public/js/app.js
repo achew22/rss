@@ -39,11 +39,19 @@ function showStatus(message, isError = false) {
   if (!isError) statusTimer = setTimeout(() => (statusEl.hidden = true), 4000);
 }
 
+// Requests still in flight when the page is reloaded or closed fail; that
+// is not an error worth reporting.
+let leaving = false;
+window.addEventListener("pagehide", () => { leaving = true; });
+window.addEventListener("beforeunload", () => { leaving = true; });
+window.addEventListener("pageshow", () => { leaving = false; });
+
 /** Runs an action and reports its failure to the user. */
 async function attempt(action) {
   try {
     return await action();
   } catch (err) {
+    if (leaving) return undefined;
     showStatus(err instanceof ApiError ? err.message : "Something went wrong. Try again.", true);
     if (!(err instanceof ApiError)) console.error(err);
     return undefined;
