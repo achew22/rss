@@ -2,6 +2,6 @@
 # third-party script can run, and HTML may only reach the DOM through the
 # DOMPurify Trusted Types policy.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src https: http: data:; media-src https: http:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types dompurify
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src https: http: data:; media-src https: http:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types dompurify
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

@@ -18,6 +18,7 @@
     "test:backend": "vitest run --config vitest.backend.config.js",
     "dev:backend": "wrangler dev --config backend/wrangler.toml",
     "vendor": "node scripts/vendor-frontend.js",
+    "icons": "node scripts/make-icons.mjs",
     "test:backend:e2e": "node backend/e2e/smoke.mjs"
   },
   "devDependencies": {

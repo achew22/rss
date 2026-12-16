@@ -461,6 +461,17 @@ try {
     check(`${path} is served`, res.status() === 200 && (await page3.getByRole("heading", { level: 1 }).textContent()) === heading && errors3.length === 0);
   }
   if (SHOTS) await page3.screenshot({ path: `${SHOTS}/7-tos.png` });
+  // Installing as an app needs a manifest the page links to, with icons that load.
+  await page3.goto(`${APP}/`);
+  const manifestHref = await page3.locator('link[rel="manifest"]').getAttribute("href");
+  const manifestRes = await page3.request.get(APP + manifestHref);
+  const manifest = await manifestRes.json();
+  const iconResults = await Promise.all(manifest.icons.map((icon) => page3.request.get(APP + icon.src)));
+  check("the web app manifest and its icons are served",
+    manifestRes.status() === 200 && manifest.display === "standalone" && manifest.start_url === "/"
+      && manifest.icons.some((icon) => icon.sizes === "192x192") && manifest.icons.some((icon) => icon.sizes === "512x512")
+      && iconResults.every((r) => r.status() === 200 && r.headers()["content-type"] === "image/png")
+      && errors3.length === 0, errors3.join(" | "));
   await anon.close();
 
   // The sanitizer must hold on its own: repeat the hostile article with the
